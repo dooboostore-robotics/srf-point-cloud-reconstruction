@@ -104,3 +104,18 @@ SRF_TEST(object_boxes_measure_from_the_rebuilt_floor) {  // the rebuilt floor si
     CHECK_NEAR(0.12, boxes[0].z_max - boxes[0].z_min, 0.01);
   }
 }
+
+SRF_TEST(object_boxes_keep_an_object_whose_floor_is_mostly_hidden) {  // the robot hides the floor around a lying can: few floor points, many can points
+  std::vector<std::array<float, 3>> points;
+  for (double x = -1.0; x <= 1.0; x += 0.01)
+    for (double y = -1.0; y <= 1.0; y += 0.01) {
+      const bool hidden = x > 0.3 && x < 0.7 && y > -0.2 && y < 0.2 && !(std::abs(x - 0.5) > 0.17 || std::abs(y) > 0.17);  // a hole in the floor around the can
+      if (!hidden) points.push_back({static_cast<float>(x), static_cast<float>(y), 0.0F});
+    }
+  std::vector<std::array<float, 3>> can;
+  add_box_surface(can, 0.5, 0.0, 0.0, 0.12, 0.066, 0.05);  // lying can, 5 cm tall
+  for (int k = 0; k < 3; ++k) points.insert(points.end(), can.begin(), can.end());  // seen many times: can points outnumber the floor left in its cell
+  const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(points);
+  CHECK_EQ(std::size_t{1}, boxes.size());
+  if (!boxes.empty()) CHECK_NEAR(0.05, boxes[0].z_max - boxes[0].z_min, 0.01);  // still 5 cm, not shaved to 1 cm
+}

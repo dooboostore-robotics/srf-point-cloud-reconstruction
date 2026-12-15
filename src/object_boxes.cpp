@@ -53,7 +53,9 @@ bool MapMask::blocked(double x, double y) const {
 
 std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>& points, const ObjectBoxOptions& options,
                                          const MapMask* mask) {
-  // 0) 그 자리 바닥 높이: floor_cell 칸마다 z = 0 ± floor_band 안 점의 25 백분위 (바닥이 대부분 — 물체 아랫부분이 섞여도 낮은 쪽이 바닥)
+  // 0) 그 자리 바닥 높이: floor_cell 칸마다 z = 0 ± floor_band 안 점의 5 백분위 — 물체는 바닥 위에 놓이니 가장 낮은 점들이 바닥이다.
+  //   25 백분위였을 때는 로봇이 다가가 바닥이 몸에 가리면 그 칸에 물체 옆면 점만 남아 바닥이 4 ~ 5 cm 로 잡혀
+  //   누운 캔 (5 cm) 이 1 cm 짜리로 깎여 사라졌다 (lock on 이 풀렸다, 사용자 2026-12-16)
   const auto floor_index = [&](double v) { return static_cast<std::int64_t>(std::floor(v / options.floor_cell)); };
   std::unordered_map<std::uint64_t, std::vector<float>> floor_samples;
   for (const auto& p : points)
@@ -61,7 +63,7 @@ std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>
   std::unordered_map<std::uint64_t, double> floor_z;
   for (auto& [key, zs] : floor_samples) {
     if (zs.size() < options.floor_min_points) continue;
-    auto at = zs.begin() + static_cast<std::ptrdiff_t>(zs.size() / 4);
+    auto at = zs.begin() + static_cast<std::ptrdiff_t>(zs.size() / 20);
     std::nth_element(zs.begin(), at, zs.end());
     floor_z[key] = *at;
   }
