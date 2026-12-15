@@ -1,0 +1,98 @@
+#pragma once
+
+// point_cloud_reconstruction: 포인트 클라우드 · TF · 2D 지도만으로 3D 공간 (TSDF) 을 다시 만들고 바닥 위 물체를 3D 마커로 낸다 (nvblox 와 같은 자리).
+//   화면 · 로봇 모양 · 시뮬레이터는 모른다 — 받아서 계산하고 토픽으로 낼 뿐이다 (그리는 것은 쓰는 쪽).
+//
+//   받는 것
+//     <cloud_topic>    PointCloud2 (x · y · z float32, rgb 있으면 색) — TSDF 에 쌓는다 (integrate_period 마다 한 장, 일하는 스레드에서)
+//     TF <map_frame> → 클라우드 frame_id   그 장을 찍은 시각의 카메라 자세
+//     <map_topic>      OccupancyGrid (latched, 없어도 된다) — 지도에서 막힌 칸 (벽 · 아는 장애물, 5 cm 넓혀) 의 물체는 뺀다
+//     <description_topic>  robot_description (latched, 없어도 된다) — 로봇 자기 몸 (팔 · 그리퍼 포함) 을 클라우드에서 뺀다:
+//                      링크마다 충돌 모양 (robot_body.hpp) 을 그 시각의 링크 TF 에 놓고 안 (+ self_filter_padding) 의 점을 버린다.
+//                      어느 링크가 무엇인지 알려 줄 것은 없다 — URDF 의 모든 링크, TF 는 robot_state_publisher 가 낸다
+//   내는 것 (쌓을 때마다)
+//     <objects_topic>  MapMarkers — 바닥 위 물체마다 마커 하나: kind "object", frame <map_frame>, owner 이 노드 이름,
+//                      pose = 상자 가운데 (z 는 높이 중간), 방향은 local x = 장축 (가장 긴 쪽 — 세워진 것은 위아래) · y = 가운데 축 ·
+//                      z = 짧은 축, scale = 그 순서의 길이 (m, x ≥ y ≥ z) — object_boxes.hpp box_pose. properties: points (표면 칸 수).
+//                      persistent false — 매번 전부 다시 낸다 (이름 object_<n> 은 그 장 안에서만 고유)
+//     <surface_topic>  PointCloud2 (<map_frame>, x · y · z float32 + rgb) — TSDF 표면 칸마다 점 하나 (칸 안 측정점의 평균 자리 · 색)
+//
+// Parameters (defaults) — 시작 값은 Context::Options::parameters, 실행 중에는 파라미터 서비스로:
+//   cloud_topic "camera/depth/color/points", map_topic "map", objects_topic "point_cloud_reconstruction/objects",
+//   surface_topic "point_cloud_reconstruction/surface", map_frame "map", description_topic "robot_description",
+//   package_path "" (package:// 메시를 찾는 폴더 — <package_path>/<패키지>/<경로>), self_filter_padding 0.02 (m, 몸 모양을 부풀리는 여유. 0 = 몸을 안 뺀다),
+//   device "auto" (TSDF 계산 장치: auto = cuda → gpu → mps → cpu · cuda · gpu · mps · cpu — 못 쓰면 다음 것으로),
+//   voxel_size 0.01 (m), truncation 0.04 (m), max_weight 20, decay_half_life 0 (s, 0 = 끔),
+//   depth_noise 0.005 (m — 1 m 에서 depth 잡음 σ, 거리² 로 커진다. 클수록 덜 지운다),
+//   max_range_m 3.0 (카메라에서 이보다 먼 점은 버린다), integrate_period 0.2 (s, 클라우드를 쌓는 간격).
+//   TSDF 값을 바꾸면 지도를 처음부터 다시 쌓는다
+#include <condition_variable>
+#include <map>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include "srf_engine/msgs.hpp"
+#include "srf_engine/node.hpp"
+#include "srf_point_cloud_reconstruction/object_boxes.hpp"
+#include "srf_point_cloud_reconstruction/robot_body.hpp"
+#include "srf_tf/buffer.hpp"
+#include "srf_tf/tf_topics.hpp"
+
+namespace srf_point_cloud_reconstruction {
+
+class PointCloudReconstructionNode final : public srf_engine::Node {
+ public:
+  struct Stats {
+    std::string device;        // TSDF 를 계산하는 장치 (예: "mps: Apple M1 Max")
+    std::size_t blocks = 0;    // TSDF 블록 (8x8x8 칸)
+    std::size_t surface = 0;   // 그중 표면 칸
+    std::size_t objects = 0;   // 바닥 위 물체
+    std::uint64_t clouds = 0;  // 쌓은 클라우드 수
+    std::size_t body_shapes = 0;  // 자기 몸 모양 수 (robot_description 에서)
+    std::size_t body_points = 0;  // 마지막 장에서 자기 몸이라 버린 점
+  };
+
+  // parameters: 위 파라미터의 시작 값 (예: {"package_path", "/…/description"})
+  explicit PointCloudReconstructionNode(srf_engine::Context& context, std::string name = "point_cloud_reconstruction",
+                                        std::map<std::string, srf_engine::ParamValue> parameters = {});
+  ~PointCloudReconstructionNode() override;
+  PointCloudReconstructionNode(const PointCloudReconstructionNode&) = delete;
+  PointCloudReconstructionNode& operator=(const PointCloudReconstructionNode&) = delete;
+
+  [[nodiscard]] Stats stats() const;
+
+ private:
+  void on_cloud(const srf_engine::msgs::PointCloud2& cloud);
+  void integrate_loop();
+
+  std::string map_frame_;
+  srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, max_range_m_, integrate_period_;
+  srf_engine::Parameter<std::string> device_;
+  srf_engine::Parameter<double> self_filter_padding_;
+  std::string package_path_;
+  srf_tf::Buffer tf_buffer_;
+  std::unique_ptr<srf_tf::TransformListener> tf_listener_;
+  srf_engine::Publisher<srf_engine::msgs::MapMarkers> objects_publisher_;
+  srf_engine::Publisher<srf_engine::msgs::PointCloud2> surface_publisher_;
+
+  mutable std::mutex mutex_;  // 아래 전부
+  std::shared_ptr<const MapMask> map_mask_;
+  std::shared_ptr<const std::vector<BodyShape>> body_;  // 자기 몸 모양 (robot_description)
+  std::optional<srf_engine::msgs::PointCloud2> pending_;  // 쌓을 다음 클라우드 (일하는 스레드에 넘긴다)
+  double last_integrated_ = -1.0;
+  bool closing_ = false;
+  Stats stats_;
+  std::condition_variable cv_;
+  std::thread worker_;  // TSDF 쌓기 (장마다 수십만 칸 — executor 를 막지 않게)
+
+  // 마지막: 먼저 소멸해 콜백이 위의 것을 건드리지 못하게
+  srf_engine::Subscription<srf_engine::msgs::OccupancyGrid> map_subscription_;
+  srf_engine::Subscription<srf_engine::msgs::String> description_subscription_;
+  srf_engine::Subscription<srf_engine::msgs::PointCloud2> cloud_subscription_;
+};
+
+}  // namespace srf_point_cloud_reconstruction

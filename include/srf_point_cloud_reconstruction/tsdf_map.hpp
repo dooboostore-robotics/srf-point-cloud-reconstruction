@@ -1,0 +1,72 @@
+#pragma once
+
+// TSDF (truncated signed distance field) 지도 — KinectFusion · voxblox · nvblox 와 같은 방식.
+//   칸마다: 가장 가까운 표면까지의 거리 (카메라 쪽 + · 뒤 −, ±truncation 에서 자른다) 와 그 가중치 (max_weight 에서 멈춘다).
+//   표면 = 거리가 0 을 지나는 칸. 칸은 8x8x8 블록으로 표면 둘레에만 만든다 (nvblox 처럼 블록 목록은 해시, 칸 값은 장치에).
+//   장마다 시야 안 블록의 칸이 저마다 지금 장의 방향별 측정에 투영해 갱신한다 (KinectFusion 의 투영 갱신):
+//     - 측정 표면 앞뒤 truncation 안: 그 거리로 가중 평균 (표면이 생기고 다듬어진다)
+//     - 측정 표면보다 truncation 넘게 앞: +truncation (비었다) — 옮겨진 물체가 몇 장 안에 사라진다
+//     - 측정 표면 뒤 (가려짐) · 그 방향에 측정 없음 (구멍 · 그리퍼 · 시야 밖): 그대로 둔다
+//     - 판정은 depth 잡음 (depth_noise × 거리²) 만큼 넓히고, 표면 근처 거리는 광선 방향이 아니라 가장 가까운 측정점까지로 잰다
+//       (비스듬히 · 멀리 본 바닥이 지워지지 않게). 칸 1.5 개 · 3σ 넘게 꿰뚫어 봤으면 옛 모습 (자리 · 색) 을 빨리 잊는다
+//     - 방향 격자는 점 간격의 1.5 배: 측정이 있는 곳은 다 차고, 3x3 중 5 칸 넘게 빈 방향은 구멍 (depth 0 · 그리퍼) 이라 손대지 않는다
+//   가중치 상한이 오래 본 칸도 바뀐 세계를 따라가게 하고, decay_half_life (0 = 끔) 는 시간으로도 잊게 한다 (nvblox 의 감쇠).
+//   계산 장치 device: auto (cuda → gpu → mps → cpu) · cuda · gpu · mps · cpu — 못 쓰면 다음 것으로 (backend_name() 에 쓴 것).
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "srf_engine/msgs.hpp"
+
+namespace srf_point_cloud_reconstruction {
+
+struct TsdfOptions {
+  double voxel_size = 0.01;      // m
+  double truncation = 0.04;      // m — 표면 앞뒤로 이만큼까지 거리를 쌓는다
+  double max_weight = 20.0;      // 가중치 상한 (작을수록 바뀐 세계를 빨리 따라간다)
+  double max_range = 3.0;        // m — 카메라에서 이보다 먼 점은 버린다 (먼 depth 는 잡음이 크다)
+  double decay_half_life = 0.0;  // s — 가중치가 반이 되는 시간 (0 = 시간으로는 잊지 않는다)
+  double depth_noise = 0.005;    // m — 1 m 에서 depth 잡음 σ (거리² 로 커진다. D435 ≈ 5 mm). 판정 문턱을 이만큼 넓힌다
+  std::string device = "auto";   // auto | cuda | gpu | mps | cpu
+};
+
+struct TsdfSurface {
+  std::vector<std::array<float, 3>> positions;  // map 좌표 (칸에 떨어진 측정점의 평균 — 격자 무늬 없이)
+  std::vector<std::array<std::uint8_t, 3>> colors;
+};
+
+namespace tsdf {
+class TsdfBackend;
+}
+
+class TsdfMap {
+ public:
+  explicit TsdfMap(TsdfOptions options = {});
+  ~TsdfMap();
+  TsdfMap(const TsdfMap&) = delete;
+  TsdfMap& operator=(const TsdfMap&) = delete;
+
+  // points: 카메라 광학 프레임의 점 (z 앞), colors: 같은 순서 (비면 회색). map_from_camera: 그 장을 찍은 카메라 자세. stamp: 찍은 시각 (s)
+  void integrate(const std::vector<std::array<float, 3>>& points, const std::vector<std::array<std::uint8_t, 3>>& colors,
+                 const srf_engine::msgs::Transform& map_from_camera, double stamp);
+  // 표면 칸: 가중치 min_weight 이상, 거리가 칸 크기 3/4 보다 0 에 가깝고, 모습이 남은 칸
+  [[nodiscard]] TsdfSurface surface(double min_weight = 2.0) const;
+  [[nodiscard]] std::size_t blocks() const { return blocks_.size(); }
+  [[nodiscard]] const TsdfOptions& options() const { return options_; }
+  [[nodiscard]] const std::string& backend_name() const { return backend_name_; }
+
+ private:
+  TsdfOptions options_;
+  std::unique_ptr<tsdf::TsdfBackend> backend_;
+  std::string backend_name_;
+  std::unordered_map<std::uint64_t, int> blocks_;  // 블록 번호 → 슬롯
+  std::vector<std::array<int, 3>> slot_blocks_;     // 슬롯 → 블록 번호
+  std::vector<int> free_slots_;
+  int capacity_ = 0;
+  double last_stamp_ = -1.0;
+};
+
+}  // namespace srf_point_cloud_reconstruction
