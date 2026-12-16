@@ -64,6 +64,8 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   PointCloudReconstructionNode& operator=(const PointCloudReconstructionNode&) = delete;
 
   [[nodiscard]] Stats stats() const;
+  // 다시 만든 세계 (TSDF) 를 비운다 — 다음 장부터 처음부터 쌓는다 (object-detector 창의 초기화 버튼)
+  void reset();
 
  private:
   void on_cloud(const srf_engine::msgs::PointCloud2& cloud);
@@ -71,6 +73,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
 
   std::string map_frame_;
   srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, max_range_m_, integrate_period_;
+  srf_engine::Parameter<bool> floor_fit_;  // 장마다 바닥을 z = 0 · 수평으로 맞춘다 (floor_fit.hpp) — 실기 카메라 자세 기울기
   srf_engine::Parameter<std::string> device_;
   srf_engine::Parameter<double> self_filter_padding_;
   std::string package_path_;
@@ -85,6 +88,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   std::optional<srf_engine::msgs::PointCloud2> pending_;  // 쌓을 다음 클라우드 (일하는 스레드에 넘긴다)
   double last_integrated_ = -1.0;
   bool closing_ = false;
+  bool reset_ = false;
   Stats stats_;
   std::condition_variable cv_;
   std::thread worker_;  // TSDF 쌓기 (장마다 수십만 칸 — executor 를 막지 않게)

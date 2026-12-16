@@ -48,6 +48,7 @@ add_library(srf_point_cloud_reconstruction STATIC
   src/tsdf_cpu.cpp
   src/object_boxes.cpp
   src/robot_body.cpp
+  src/floor_fit.cpp
   src/nodes/point_cloud_reconstruction_node.cpp
 )
 add_library(srf_point_cloud_reconstruction::srf_point_cloud_reconstruction ALIAS srf_point_cloud_reconstruction)
@@ -76,6 +77,7 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
     tests/test_tsdf_map.cpp
     tests/test_object_boxes.cpp
     tests/test_robot_body.cpp
+    tests/test_floor_fit.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_point_cloud_reconstruction_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests src)
   target_link_libraries(srf_point_cloud_reconstruction_tests PRIVATE srf_point_cloud_reconstruction::srf_point_cloud_reconstruction)

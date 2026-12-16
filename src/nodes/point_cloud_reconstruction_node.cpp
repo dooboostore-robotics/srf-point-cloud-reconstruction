@@ -7,6 +7,7 @@
 
 #include "srf_engine/qos.hpp"
 #include "srf_point_cloud_reconstruction/cloud_io.hpp"
+#include "srf_point_cloud_reconstruction/floor_fit.hpp"
 #include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 
 namespace srf_point_cloud_reconstruction {
@@ -19,6 +20,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   truncation_ = declare_parameter<double>("truncation", 0.04, positive);
   max_weight_ = declare_parameter<double>("max_weight", 20.0, [](const double& v) { return v >= 1.0; });
   decay_half_life_ = declare_parameter<double>("decay_half_life", 0.0, [](const double& v) { return v >= 0.0; });
+  floor_fit_ = declare_parameter<bool>("floor_fit", false);
   depth_noise_ = declare_parameter<double>("depth_noise", 0.005, [](const double& v) { return v >= 0.0 && v < 0.1; });
   device_ = declare_parameter<std::string>("device", "auto", [](const std::string& v) {
     return v == "auto" || v == "cuda" || v == "gpu" || v == "mps" || v == "cpu";
@@ -71,6 +73,14 @@ PointCloudReconstructionNode::~PointCloudReconstructionNode() {
   if (worker_.joinable()) worker_.join();
 }
 
+void PointCloudReconstructionNode::reset() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    reset_ = true;
+  }
+  cv_.notify_one();  // 새 클라우드를 기다리지 않고 바로 비운다
+}
+
 PointCloudReconstructionNode::Stats PointCloudReconstructionNode::stats() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return stats_;
@@ -91,12 +101,26 @@ void PointCloudReconstructionNode::integrate_loop() {
   std::optional<TsdfMap> map;
   std::vector<std::array<float, 3>> points;
   std::vector<std::array<std::uint8_t, 3>> colors;
+  std::optional<srf_engine::msgs::Transform> floor_fix;  // 마지막으로 찾은 바닥 보정과 그 시각
+  double floor_fix_at = -1.0;
   while (true) {
     srf_engine::msgs::PointCloud2 cloud;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait(lock, [&] { return closing_ || pending_.has_value(); });
+      cv_.wait(lock, [&] { return closing_ || reset_ || pending_.has_value(); });
       if (closing_) return;
+      if (reset_) {  // 비우고 빈 표면 · 물체를 바로 낸다 (화면 · 형태 마커가 따라 지워진다). 다음 클라우드에 처음부터
+        reset_ = false;
+        map.reset();
+        stats_.blocks = stats_.surface = stats_.objects = 0;
+        lock.unlock();
+        srf_engine::msgs::MapMarkers none;
+        none.header = {0.0, map_frame_};
+        objects_publisher_.publish(std::move(none));
+        surface_publisher_.publish(make_cloud({}, {}, map_frame_, 0.0));
+        logger().info("PointCloudReconstructionNode: 초기화 — 다시 만든 세계를 비웠다");
+        continue;
+      }
       cloud = std::move(*pending_);
       pending_.reset();
     }
@@ -132,6 +156,18 @@ void PointCloudReconstructionNode::integrate_loop() {
         body_points = points.size() - kept;
         points.resize(kept), colors.resize(kept);
       }
+    }
+    static int floor_logs = 0;
+    if (floor_fit_.value()) {
+      if (auto c = floor_correction(points, map_from_camera)) {
+        floor_fix = c, floor_fix_at = cloud.header.stamp;
+        const auto cam = srf_engine::math::apply(*c, map_from_camera.translation);
+        if (++floor_logs % 25 == 1)  // 진단: 보정이 바닥을 어디로 옮기나
+          logger().info("PointCloudReconstructionNode: 바닥 보정 카메라 높이 %.3f → %.3f m (%+.1f cm) · 기울기 %.1f°", map_from_camera.translation.z, cam.z,
+                        (cam.z - map_from_camera.translation.z) * 100, 2 * std::acos(std::min(1.0, std::abs(c->rotation.w))) * 180 / M_PI);
+      }
+      // shortcut: 바닥이 안 보이는 장은 1 s 안의 마지막 보정을 그대로 쓴다 — 자세 오차가 빨리 바뀌면 장마다 따로 (바닥이 늘 보이게) 해야 한다
+      if (floor_fix && cloud.header.stamp - floor_fix_at < 1.0) map_from_camera = srf_engine::math::compose(*floor_fix, map_from_camera);
     }
     TsdfOptions options;
     options.voxel_size = voxel_size_.value();

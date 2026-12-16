@@ -24,7 +24,7 @@ const char* kKernels = R"CL(
 #define BLOCK 8
 #define BV 512
 #define VF 9
-#define SEEN_THROUGH 0.35f
+#define SEEN_THROUGH 0.6f
 #define SHOW_SAMPLES 2.0f
 #define APPEARANCE_WEIGHT 5.0f
 

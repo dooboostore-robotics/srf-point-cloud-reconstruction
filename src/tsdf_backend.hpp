@@ -17,7 +17,8 @@ namespace srf_point_cloud_reconstruction::tsdf {
 constexpr int kBlock = 8;                                // 블록 한 변의 칸 수
 constexpr int kBlockVoxels = kBlock * kBlock * kBlock;   // 512
 constexpr int kVoxelFloats = 9;                          // sdf, weight, px, py, pz, r, g, b, samples
-constexpr float kSeenThrough = 0.35F;                    // 꿰뚫어 봤을 때 모습 가중치에 곱한다 (2 ~ 3 장에 사라진다)
+constexpr float kSeenThrough = 0.6F;                     // 꿰뚫어 봤을 때 모습 가중치에 곱한다 (가득 찬 5 → 3 → 1.8: 2 장에 숨는다).
+                                                         //   0.35 는 5 → 1.75 로 한 장에 숨어, 실기 회전 중 자세가 잠깐 틀어진 한 장에 이미 본 벽 · 바닥이 사라졌다 (2026-12-16)
 constexpr float kShowSamples = 2.0F;                     // 표면으로 보이려면 이만큼 모습 가중치
 constexpr float kAppearanceWeight = 5.0F;                // 모습 (자리 · 색) 가중치 상한 — 거리 (max_weight) 보다 작게: 치운 물체의 색이 몇 장 안에 바뀐다
 
