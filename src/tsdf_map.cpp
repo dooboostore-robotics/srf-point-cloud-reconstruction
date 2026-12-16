@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "srf_engine/math.hpp"
+#include "srf_point_cloud_reconstruction/surface_mesher.hpp"
 #include "tsdf_backend.hpp"
 
 namespace srf_point_cloud_reconstruction {
@@ -196,122 +197,28 @@ TsdfSurface TsdfMap::surface(double min_weight) const {
   }
 }
 
-TsdfMesh TsdfMap::mesh(double min_weight) const {
-  TsdfMesh out;
+TsdfMesh TsdfMap::mesh(double min_weight) const { return mesh(SurfaceNetsMesher{}, min_weight); }
+
+TsdfMesh TsdfMap::mesh(const SurfaceMesher& mesher, double min_weight) const {
+  static_assert(TsdfVoxels::kBlock == tsdf::kBlock && TsdfVoxels::kFloats == tsdf::kVoxelFloats, "TsdfVoxels 는 백엔드 칸 배치 그대로다");
+  TsdfVoxels voxels;
+  voxels.voxel_size = static_cast<float>(options_.voxel_size);
+  voxels.min_weight = static_cast<float>(min_weight);
+  voxels.show_samples = tsdf::kShowSamples;
   std::vector<int> slots;
-  std::vector<std::array<int, 3>> indices;
   for (const auto& [key, slot] : blocks_) {
     (void)key;
     slots.push_back(slot);
-    indices.push_back(slot_blocks_[static_cast<std::size_t>(slot)]);
+    voxels.blocks.push_back(slot_blocks_[static_cast<std::size_t>(slot)]);
   }
-  std::vector<float> data;
   try {
-    backend_->read(slots, data);
+    backend_->read(slots, voxels.data);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "[tsdf] %s mesh 실패: %s\n", backend_name_.c_str(), error.what());
-    return out;
+    return {};
   }
-  std::unordered_map<std::uint64_t, std::size_t> where;  // 블록 번호 → indices 의 자리
-  where.reserve(indices.size());
-  for (std::size_t i = 0; i < indices.size(); ++i) where[key_of(indices[i][0], indices[i][1], indices[i][2])] = i;
-  const auto floor_div = [](int v) { return v >= 0 ? v / tsdf::kBlock : -((-v + tsdf::kBlock - 1) / tsdf::kBlock); };
-  const float min_w = static_cast<float>(min_weight), size = static_cast<float>(options_.voxel_size);
-  // 칸 (전체 번호) 의 값 — 없거나 덜 본 칸은 nullptr. [0] 거리 · [1] 가중치 · [5..7] 색 · [8] 모습 가중치
-  const auto at = [&](int x, int y, int z) -> const float* {
-    const int bx = floor_div(x), by = floor_div(y), bz = floor_div(z);
-    const auto found = where.find(key_of(bx, by, bz));
-    if (found == where.end()) return nullptr;
-    const int k = (x - bx * tsdf::kBlock) + (y - by * tsdf::kBlock) * tsdf::kBlock + (z - bz * tsdf::kBlock) * tsdf::kBlock * tsdf::kBlock;
-    const float* v = &data[(found->second * tsdf::kBlockVoxels + static_cast<std::size_t>(k)) * tsdf::kVoxelFloats];
-    return v[1] >= min_w ? v : nullptr;
-  };
-  // 1) 꼭짓점: 칸 8 개 (정육면체, 가장 작은 모서리 칸 번호로 부른다) 의 거리 부호가 섞였으면 0 을 지나는 모서리 자리의 평균
-  std::unordered_map<std::uint64_t, std::uint32_t> vertex_of;
-  const auto cube_vertex = [&](int x, int y, int z) -> std::int64_t {
-    const auto found = vertex_of.find(key_of(x, y, z));
-    return found == vertex_of.end() ? -1 : static_cast<std::int64_t>(found->second);
-  };
-  for (std::size_t b = 0; b < indices.size(); ++b)
-    for (int k = 0; k < tsdf::kBlockVoxels; ++k) {
-      const int x = indices[b][0] * tsdf::kBlock + k % tsdf::kBlock, y = indices[b][1] * tsdf::kBlock + (k / tsdf::kBlock) % tsdf::kBlock,
-                z = indices[b][2] * tsdf::kBlock + k / (tsdf::kBlock * tsdf::kBlock);
-      std::array<const float*, 8> c{};
-      bool complete = true, inside = false, outside = false;
-      float seen = 0.0F;
-      for (int i = 0; i < 8 && complete; ++i) {
-        c[static_cast<std::size_t>(i)] = at(x + (i & 1), y + ((i >> 1) & 1), z + ((i >> 2) & 1));
-        if (c[static_cast<std::size_t>(i)] == nullptr) {
-          complete = false;
-          break;
-        }
-        (c[static_cast<std::size_t>(i)][0] < 0.0F ? inside : outside) = true;
-        seen = std::max(seen, c[static_cast<std::size_t>(i)][8]);
-      }
-      if (!complete || !inside || !outside || seen < tsdf::kShowSamples) continue;  // 표면이 안 지난다 · 꿰뚫어 봐 숨은 모습
-      float px = 0, py = 0, pz = 0, r = 0, g = 0, bl = 0, w = 0;
-      int crossings = 0;
-      for (int i = 0; i < 8; ++i)
-        for (int axis = 0; axis < 3; ++axis) {
-          const int j = i | (1 << axis);
-          if (j == i) continue;
-          const float a = c[static_cast<std::size_t>(i)][0], d = c[static_cast<std::size_t>(j)][0];
-          if ((a < 0.0F) == (d < 0.0F)) continue;
-          const float t = a / (a - d);
-          px += static_cast<float>(i & 1) + (axis == 0 ? t : 0.0F);
-          py += static_cast<float>((i >> 1) & 1) + (axis == 1 ? t : 0.0F);
-          pz += static_cast<float>((i >> 2) & 1) + (axis == 2 ? t : 0.0F);
-          ++crossings;
-        }
-      for (const float* v : c) {  // 색: 모습 가중치로 (꿰뚫어 본 칸의 옛 색은 덜)
-        r += v[5] * v[8], g += v[6] * v[8], bl += v[7] * v[8], w += v[8];
-      }
-      float gx = 0, gy = 0, gz = 0;  // 거리 기울기 = 빈 쪽 (카메라 쪽)
-      for (int i = 0; i < 8; ++i) {
-        const float s = c[static_cast<std::size_t>(i)][0];
-        gx += (i & 1) ? s : -s, gy += ((i >> 1) & 1) ? s : -s, gz += ((i >> 2) & 1) ? s : -s;
-      }
-      const float n = std::sqrt(gx * gx + gy * gy + gz * gz);
-      vertex_of[key_of(x, y, z)] = static_cast<std::uint32_t>(out.positions.size());
-      out.positions.push_back({(static_cast<float>(x) + 0.5F + px / static_cast<float>(crossings)) * size,
-                               (static_cast<float>(y) + 0.5F + py / static_cast<float>(crossings)) * size,
-                               (static_cast<float>(z) + 0.5F + pz / static_cast<float>(crossings)) * size});
-      out.normals.push_back(n > 0.0F ? std::array<float, 3>{gx / n, gy / n, gz / n} : std::array<float, 3>{0, 0, 1});
-      const auto byte = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0F, 255.0F)); };
-      out.colors.push_back(w > 0.0F ? std::array<std::uint8_t, 3>{byte(r / w), byte(g / w), byte(bl / w)} : std::array<std::uint8_t, 3>{128, 128, 128});
-    }
-  // 2) 삼각형: 이웃 칸 사이 (축 하나) 부호가 바뀌면 그 모서리를 둘러싼 정육면체 4 개의 꼭짓점을 네모로
-  for (std::size_t b = 0; b < indices.size(); ++b)
-    for (int k = 0; k < tsdf::kBlockVoxels; ++k) {
-      const int x = indices[b][0] * tsdf::kBlock + k % tsdf::kBlock, y = indices[b][1] * tsdf::kBlock + (k / tsdf::kBlock) % tsdf::kBlock,
-                z = indices[b][2] * tsdf::kBlock + k / (tsdf::kBlock * tsdf::kBlock);
-      const float* v0 = at(x, y, z);
-      if (v0 == nullptr) continue;
-      for (int axis = 0; axis < 3; ++axis) {
-        const float* v1 = at(x + (axis == 0), y + (axis == 1), z + (axis == 2));
-        if (v1 == nullptr || (v0[0] < 0.0F) == (v1[0] < 0.0F)) continue;
-        const int ub = (axis + 1) % 3, uc = (axis + 2) % 3;  // 모서리를 둘러싼 두 축
-        std::array<std::int64_t, 4> q{};
-        bool all = true;
-        for (int i = 0; i < 4 && all; ++i) {
-          std::array<int, 3> p{x, y, z};
-          p[static_cast<std::size_t>(ub)] -= (i == 1 || i == 2) ? 1 : 0;
-          p[static_cast<std::size_t>(uc)] -= (i >= 2) ? 1 : 0;
-          q[static_cast<std::size_t>(i)] = cube_vertex(p[0], p[1], p[2]);
-          all = q[static_cast<std::size_t>(i)] >= 0;
-        }
-        if (!all) continue;
-        // 앞면이 빈 쪽을 보게: v0 이 빈 쪽 (거리 +) 이면 축 반대 방향이 빈 쪽
-        const bool flip = v0[0] >= 0.0F;
-        const auto tri = [&](std::int64_t a, std::int64_t bb, std::int64_t cc) {
-          out.triangles.push_back(flip ? std::array<std::uint32_t, 3>{static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(cc), static_cast<std::uint32_t>(bb)}
-                                       : std::array<std::uint32_t, 3>{static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(bb), static_cast<std::uint32_t>(cc)});
-        };
-        tri(q[0], q[1], q[2]);
-        tri(q[0], q[2], q[3]);
-      }
-    }
-  return out;
+  voxels.index();
+  return mesher.extract(voxels);
 }
 
 void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda, double mu) {
@@ -347,22 +254,7 @@ void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda, double mu) {
     step(static_cast<float>(lambda));
     step(static_cast<float>(mu));
   }
-  // 법선: 붙은 삼각형 법선의 (넓이) 합 — 삼각형은 앞면이 빈 쪽을 본다
-  std::vector<std::array<float, 3>> normals(n, std::array<float, 3>{0, 0, 0});
-  for (const auto& t : mesh.triangles) {
-    const auto& a = mesh.positions[t[0]];
-    const auto& b = mesh.positions[t[1]];
-    const auto& c = mesh.positions[t[2]];
-    const std::array<float, 3> u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-    const std::array<float, 3> f{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
-    for (const auto i : t)
-      for (int k = 0; k < 3; ++k) normals[i][static_cast<std::size_t>(k)] += f[static_cast<std::size_t>(k)];
-  }
-  for (std::size_t i = 0; i < n; ++i) {
-    const auto& f = normals[i];
-    const float length = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-    if (length > 0.0F) mesh.normals[i] = {f[0] / length, f[1] / length, f[2] / length};
-  }
+  recompute_normals(mesh);
 }
 
 void smooth_surface(TsdfSurface& surface, double voxel_size, int iterations, double lambda, double mu) {

@@ -45,6 +45,8 @@ struct TsdfMesh {
   std::vector<std::array<std::uint32_t, 3>> triangles;   // 꼭짓점 번호
 };
 
+class SurfaceMesher;
+
 // 메시 다듬기 (Taubin λ|μ): 꼭짓점을 이웃 평균 쪽으로 λ 당기고 μ 로 되민다 — 칸 (1 cm) 계단 · 깊이 잡음으로 튀는 면을 실제처럼 부드럽게,
 //   Laplacian 만 하면 줄어드는 면이 제자리에 남는다 (|μ| 가 λ 보다 조금 커야 한다). 번 수만큼, 법선은 다듬은 삼각형으로 다시 구한다. 0 = 그대로
 void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda = 0.5, double mu = -0.53);
@@ -70,7 +72,9 @@ class TsdfMap {
   [[nodiscard]] TsdfSurface surface(double min_weight = 2.0) const;
   // 표면 메시: 꼭짓점 = 거리 부호가 바뀌는 칸 정육면체 (이웃 칸 8 개 중심) 마다 하나 — 0 을 지나는 모서리 자리의 평균.
   //   이웃 칸 사이 부호가 바뀌면 그 모서리를 둘러싼 정육면체 4 개의 꼭짓점을 네모 (삼각형 둘) 로. 가중치 min_weight 미만 · 모습이 없는 칸은 비운다
-  [[nodiscard]] TsdfMesh mesh(double min_weight = 2.0) const;
+  [[nodiscard]] TsdfMesh mesh(double min_weight = 2.0) const;  // SurfaceNetsMesher
+  // 표면 메시를 고른 방법으로 (surface_mesher.hpp — SurfaceNetsMesher · MarchingCubesMesher)
+  [[nodiscard]] TsdfMesh mesh(const SurfaceMesher& mesher, double min_weight = 2.0) const;
   [[nodiscard]] std::size_t blocks() const { return blocks_.size(); }
   [[nodiscard]] const TsdfOptions& options() const { return options_; }
   [[nodiscard]] const std::string& backend_name() const { return backend_name_; }

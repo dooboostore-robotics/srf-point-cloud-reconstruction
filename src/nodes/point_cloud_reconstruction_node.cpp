@@ -8,6 +8,7 @@
 #include "srf_engine/qos.hpp"
 #include "srf_point_cloud_reconstruction/cloud_io.hpp"
 #include "srf_point_cloud_reconstruction/floor_fit.hpp"
+#include "srf_point_cloud_reconstruction/surface_mesher.hpp"
 #include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 
 namespace srf_point_cloud_reconstruction {
@@ -27,19 +28,21 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   });
   max_range_m_ = declare_parameter<double>("max_range_m", 3.0, positive);
   integrate_period_ = declare_parameter<double>("integrate_period", 0.2, positive);
+  mesher_ = declare_parameter<std::string>("mesher", "surface_nets", [](const std::string& v) { return make_surface_mesher(v) != nullptr; });
   smooth_ = declare_parameter<std::int64_t>("smooth", 10, [](const std::int64_t& v) { return v >= 0 && v <= 100; });
   smooth_lambda_ = declare_parameter<double>("smooth_lambda", 0.5, [](const double& v) { return v > 0.0 && v <= 1.0; });
   smooth_mu_ = declare_parameter<double>("smooth_mu", -0.53, [](const double& v) { return v < 0.0 && v >= -1.0; });
-  const std::string cloud_topic = declare_parameter<std::string>("cloud_topic", "camera/depth/color/points");
-  const std::string map_topic = declare_parameter<std::string>("map_topic", "map");
-  const std::string objects_topic = declare_parameter<std::string>("objects_topic", "point_cloud_reconstruction/objects");
-  const std::string surface_topic = declare_parameter<std::string>("surface_topic", "point_cloud_reconstruction/surface");
-  const std::string floor_topic = declare_parameter<std::string>("floor_topic", "point_cloud_reconstruction/floor");
-  map_frame_ = declare_parameter<std::string>("map_frame", "map");
-  const std::string description_topic = declare_parameter<std::string>("description_topic", srf_engine::ROBOT_DESCRIPTION_TOPIC_NAME);
-  package_path_ = declare_parameter<std::string>("package_path", "");
+  const std::string cloud_topic = declare_parameter<std::string>("cloud_topic", "camera/depth/color/points", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  const std::string map_topic = declare_parameter<std::string>("map_topic", "map", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  const std::string objects_topic = declare_parameter<std::string>("objects_topic", "point_cloud_reconstruction/objects", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  const std::string surface_topic = declare_parameter<std::string>("surface_topic", "point_cloud_reconstruction/surface", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  const std::string floor_topic = declare_parameter<std::string>("floor_topic", "point_cloud_reconstruction/floor", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  map_frame_ = declare_parameter<std::string>("map_frame", "map", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  const std::string description_topic = declare_parameter<std::string>("description_topic", srf_engine::ROBOT_DESCRIPTION_TOPIC_NAME, srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
+  package_path_ = declare_parameter<std::string>("package_path", "", srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});
   self_filter_padding_ = declare_parameter<double>("self_filter_padding", 0.02, [](const double& v) { return v >= 0.0 && v < 0.5; });
 
+  // 토픽 · 프레임 · 경로는 켤 때 연결을 정해 읽기 전용 (ROS 2 read_only) — 나머지 (칸 · 다듬기 · 메시 방법 · 장치 …) 는 바꾸면 바로
   tf_listener_ = std::make_unique<srf_tf::TransformListener>(tf_buffer_, *this);
   objects_publisher_ = create_publisher<srf_engine::msgs::MapMarkers>(objects_topic);
   surface_publisher_ = create_publisher<srf_engine::msgs::PointCloud2>(surface_topic, srf_engine::QOS_SENSOR_DATA);
@@ -255,7 +258,7 @@ void PointCloudReconstructionNode::integrate_loop() {
     {
       std::lock_guard<std::mutex> lock(listener_mutex_);
       if (mesh_listener_) {
-        auto built = map->mesh();
+        auto built = map->mesh(*make_surface_mesher(mesher_.value()));
         smooth_mesh(built, static_cast<int>(smooth_.value()), smooth_lambda_.value(), smooth_mu_.value());
         auto mesh = std::make_shared<const TsdfMesh>(std::move(built));
         triangles = mesh->triangles.size();

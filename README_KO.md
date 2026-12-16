@@ -37,10 +37,10 @@
 
 | 파라미터 | 기본값 | |
 |---|---|---|
-| `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | 입력 |
-| `objects_topic` · `surface_topic` | `point_cloud_reconstruction/objects` · `point_cloud_reconstruction/surface` | 출력 |
-| `map_frame` | `map` | TSDF, 표면, 마커의 frame |
-| `package_path` | `""` | `package://` 메시를 찾는 폴더 |
+| `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | 입력 (읽기 전용) |
+| `objects_topic` · `surface_topic` | `point_cloud_reconstruction/objects` · `point_cloud_reconstruction/surface` | 출력 (읽기 전용) |
+| `map_frame` | `map` | TSDF, 표면, 마커의 frame (읽기 전용) |
+| `package_path` | `""` | `package://` 메시를 찾는 폴더 (읽기 전용) |
 | `self_filter_padding` | 0.02 m | 몸 모양을 이만큼 부풀린다(0 = 자기 몸 거르기 끔) |
 | `device` | `auto` | TSDF 계산 장치: `auto`(cuda → gpu → mps → cpu) · `cuda` · `gpu` · `mps` · `cpu`. 못 쓰면 다음 것으로 |
 | `voxel_size` | 0.01 m | |
@@ -50,9 +50,12 @@
 | `depth_noise` | 0.005 m | 1 m에서 depth 잡음 σ, 거리²로 커진다(클수록 덜 지운다) |
 | `max_range_m` | 3.0 m | 카메라에서 이보다 먼 점은 버린다 |
 | `integrate_period` | 0.2 s | 클라우드를 쌓는 간격 |
+| `mesher` | `surface_nets` | 메시 리스너에 주는 메시를 만드는 방법: `surface_nets`(복셀 정육면체마다 꼭짓점 하나, 부드럽고 삼각형이 적다) 또는 `marching_cubes`(0을 지나는 모서리마다 꼭짓점, 모서리에 딱 맞는다). `surface_mesher.hpp`의 `SurfaceMesher` 하위 클래스 |
 | `smooth` | 10 | 표면을 Taubin으로 다듬는 횟수 (0 = 복셀 그대로). 바닥 높이·기울기, 물체 상자 높이, surface 토픽, 메시가 모두 다듬은 표면에서 나온다 |
 | `smooth_lambda` | 0.5 | 한 번에 점을 이웃 평균 쪽으로 당기는 비율 (0 ~ 1) |
 | `smooth_mu` | -0.53 | 당긴 뒤 되미는 비율 (-1 ~ 0). 면이 줄지 않게 \|μ\|를 λ보다 조금 크게 |
+
+토픽·프레임·경로 매개변수는 읽기 전용입니다(ROS 2 `read_only`): `<노드>/set_parameters` 로 바꾸려 하면 거절하고, 노드를 켤 때만 정해집니다. 나머지 매개변수는 바꾸면 바로 적용됩니다.
 
 TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`)을 바꾸면 지도를 처음부터 다시 쌓습니다. 쌓기는 node 자체의 작업 스레드에서 돌아 executor를 막지 않고, 밀리면 가장 새 클라우드가 이깁니다. `stats()`는 쓰는 장치(예: `"mps: Apple M1 Max"`), TSDF 블록, 표면 칸, 물체, 쌓은 클라우드 수, 몸 모양 수, 마지막 클라우드에서 자기 몸이라 버린 점 수를 돌려줍니다.
 

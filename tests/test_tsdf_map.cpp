@@ -1,10 +1,12 @@
 // TsdfMap: a box in front of a wall becomes surface, and disappears once the camera sees the wall through where it was
 #include <array>
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include "test_framework.hpp"
 #include "srf_engine/math.hpp"
+#include "srf_point_cloud_reconstruction/surface_mesher.hpp"
 #include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 
 namespace {
@@ -245,4 +247,36 @@ SRF_TEST(tsdf_map_smooth_mesh_flattens_bumps_without_shrinking) {  // a noisy 1 
   CHECK(spread() < before / 3.0);                                                       // bumps smoothed out
   CHECK(std::abs(mesh.positions[static_cast<std::size_t>(side * side - 1)][0] - 0.39) < 0.01);  // corner stays (no shrink)
   CHECK(mesh.normals[static_cast<std::size_t>(side * 20 + 20)][2] > 0.99);              // normal still up
+}
+
+SRF_TEST(tsdf_map_both_meshers_put_the_wall_facing_the_camera) {  // surface nets and marching cubes: same wall, same facing, marching cubes welds shared edges
+  srf_point_cloud_reconstruction::TsdfMap map;
+  const srf_engine::msgs::Transform camera;
+  std::vector<std::array<std::uint8_t, 3>> colors(scene(false).size(), std::array<std::uint8_t, 3>{200, 40, 40});
+  for (int i = 0; i < 5; ++i) map.integrate(scene(false), colors, camera, i * 0.2);
+  for (const char* name : {"surface_nets", "marching_cubes"}) {
+    const auto mesher = srf_point_cloud_reconstruction::make_surface_mesher(name);
+    CHECK(mesher != nullptr);
+    if (!mesher) continue;
+    CHECK_EQ(std::string(name), mesher->name());
+    const auto mesh = map.mesh(*mesher);
+    CHECK(mesh.triangles.size() > 1000);
+    CHECK_EQ(mesh.positions.size(), mesh.colors.size());
+    double worst = 0.0, nz = 0.0;
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+      worst = std::max(worst, std::abs(mesh.positions[i][2] - 1.0));
+      nz += mesh.normals[i][2];
+    }
+    CHECK(worst < 0.015);
+    CHECK(nz / static_cast<double>(mesh.positions.size()) < -0.9);
+    double facing = 0.0;  // triangle winding: front face toward the camera (-z)
+    for (const auto& t : mesh.triangles) {
+      const auto& a = mesh.positions[t[0]];
+      const auto& b = mesh.positions[t[1]];
+      const auto& c = mesh.positions[t[2]];
+      facing += (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    }
+    CHECK(facing < 0.0);
+  }
+  CHECK(srf_point_cloud_reconstruction::make_surface_mesher("nope") == nullptr);
 }

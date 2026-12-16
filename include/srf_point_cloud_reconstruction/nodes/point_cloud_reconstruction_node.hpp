@@ -27,6 +27,7 @@
 //   voxel_size 0.01 (m), truncation 0.04 (m), max_weight 20, decay_half_life 0 (s, 0 = 끔),
 //   depth_noise 0.005 (m — 1 m 에서 depth 잡음 σ, 거리² 로 커진다. 클수록 덜 지운다),
 //   max_range_m 3.0 (카메라에서 이보다 먼 점은 버린다), integrate_period 0.2 (s, 클라우드를 쌓는 간격),
+//   mesher "surface_nets" (메시 리스너에 줄 표면 메시를 만드는 방법: surface_nets · marching_cubes — surface_mesher.hpp),
 //   smooth 10 (표면을 Taubin 으로 다듬는 번 수 — 바닥 높이 · 기울기, 물체 상자 높이, surface 토픽, 메시 모두 다듬은 표면으로. 0 = 칸 그대로),
 //   smooth_lambda 0.5 (이웃 평균 쪽으로 당기는 비율, 0 ~ 1), smooth_mu -0.53 (되미는 비율, -1 ~ 0 — |μ| > λ 라야 면이 줄지 않는다).
 //   TSDF 값을 바꾸면 지도를 처음부터 다시 쌓는다
@@ -95,6 +96,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   srf_engine::Parameter<double> smooth_lambda_, smooth_mu_;  // Taubin 당김 · 되밈
   srf_engine::Parameter<bool> floor_fit_;  // 장마다 바닥을 z = 0 · 수평으로 맞춘다 (floor_fit.hpp) — 실기 카메라 자세 기울기
   srf_engine::Parameter<std::string> device_;
+  srf_engine::Parameter<std::string> mesher_;  // 표면 메시 방법 (surface_mesher.hpp): surface_nets · marching_cubes
   srf_engine::Parameter<double> self_filter_padding_;
   std::string package_path_;
   srf_tf::Buffer tf_buffer_;

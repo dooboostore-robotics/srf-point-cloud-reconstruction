@@ -45,6 +45,7 @@ option(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS "Build srf_point_cloud_reconst
 add_library(srf_point_cloud_reconstruction STATIC
   src/cloud_io.cpp
   src/tsdf_map.cpp
+  src/surface_mesher.cpp
   src/tsdf_cpu.cpp
   src/object_boxes.cpp
   src/robot_body.cpp
@@ -78,6 +79,7 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
     tests/test_object_boxes.cpp
     tests/test_robot_body.cpp
     tests/test_floor_fit.cpp
+    tests/test_node_parameters.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_point_cloud_reconstruction_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests src)
   target_link_libraries(srf_point_cloud_reconstruction_tests PRIVATE srf_point_cloud_reconstruction::srf_point_cloud_reconstruction)

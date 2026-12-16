@@ -37,10 +37,10 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 
 | Parameter | Default | |
 |---|---|---|
-| `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | inputs |
-| `objects_topic` · `surface_topic` | `point_cloud_reconstruction/objects` · `point_cloud_reconstruction/surface` | outputs |
-| `map_frame` | `map` | frame of the TSDF, the surface and the markers |
-| `package_path` | `""` | folder where `package://` meshes are found |
+| `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | inputs (read-only) |
+| `objects_topic` · `surface_topic` | `point_cloud_reconstruction/objects` · `point_cloud_reconstruction/surface` | outputs (read-only) |
+| `map_frame` | `map` | frame of the TSDF, the surface and the markers (read-only) |
+| `package_path` | `""` | folder where `package://` meshes are found (read-only) |
 | `self_filter_padding` | 0.02 m | body shapes are grown by this (0 = self filter off) |
 | `device` | `auto` | TSDF device: `auto` (cuda → gpu → mps → cpu) · `cuda` · `gpu` · `mps` · `cpu`; falls back to the next one |
 | `voxel_size` | 0.01 m | |
@@ -50,9 +50,12 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 | `depth_noise` | 0.005 m | depth σ at 1 m, grows with range² (larger = erases less) |
 | `max_range_m` | 3.0 m | points farther from the camera are dropped |
 | `integrate_period` | 0.2 s | interval between integrated clouds |
+| `mesher` | `surface_nets` | how the mesh for the mesh listener is built: `surface_nets` (one vertex per voxel cube, smooth, fewer triangles) or `marching_cubes` (a vertex on every crossing edge, follows edges exactly) — `SurfaceMesher` subclasses in `surface_mesher.hpp` |
 | `smooth` | 10 | Taubin smoothing passes on the surface (0 = raw voxels). Floor height and tilt, object box heights, the surface topic and the mesh all come from the smoothed surface |
 | `smooth_lambda` | 0.5 | how far each point moves toward its neighbors' mean per pass (0 ~ 1) |
 | `smooth_mu` | -0.53 | the push back after each pull (-1 ~ 0); keep \|μ\| slightly above λ so the surface does not shrink |
+
+Topic, frame and path parameters are read-only (ROS 2 `read_only`): `<node>/set_parameters` rejects them, they are fixed when the node starts. Every other parameter takes effect as soon as it is set.
 
 Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`) rebuilds the map from scratch. Integration runs on the node's own worker thread, so the executor is never blocked; when it falls behind, the newest cloud wins. `stats()` returns the device in use (e.g. `"mps: Apple M1 Max"`), TSDF blocks, surface voxels, objects, integrated clouds, body shapes and the body points dropped from the last cloud.
 
