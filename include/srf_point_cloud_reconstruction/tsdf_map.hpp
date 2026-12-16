@@ -45,6 +45,13 @@ struct TsdfMesh {
   std::vector<std::array<std::uint32_t, 3>> triangles;   // 꼭짓점 번호
 };
 
+// 메시 다듬기 (Taubin λ|μ): 꼭짓점을 이웃 평균 쪽으로 λ 당기고 μ 로 되민다 — 칸 (1 cm) 계단 · 깊이 잡음으로 튀는 면을 실제처럼 부드럽게,
+//   Laplacian 만 하면 줄어드는 면이 제자리에 남는다 (|μ| 가 λ 보다 조금 커야 한다). 번 수만큼, 법선은 다듬은 삼각형으로 다시 구한다. 0 = 그대로
+void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda = 0.5, double mu = -0.53);
+// 표면 칸 점도 같은 식으로 (이웃 = 둘레 26 칸에 든 점) — 바닥 높이 · 기울기 추정과 물체 상자 (바닥에서 솟은 높이) 가 다듬은 표면으로 나온다.
+//   메시는 정육면체 8 칸이 다 있어야 꼭짓점이 생겨 구멍이 많다 — 계산은 칸 점 전부로
+void smooth_surface(TsdfSurface& surface, double voxel_size, int iterations, double lambda = 0.5, double mu = -0.53);
+
 namespace tsdf {
 class TsdfBackend;
 }

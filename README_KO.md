@@ -50,6 +50,9 @@
 | `depth_noise` | 0.005 m | 1 m에서 depth 잡음 σ, 거리²로 커진다(클수록 덜 지운다) |
 | `max_range_m` | 3.0 m | 카메라에서 이보다 먼 점은 버린다 |
 | `integrate_period` | 0.2 s | 클라우드를 쌓는 간격 |
+| `smooth` | 10 | 표면을 Taubin으로 다듬는 횟수 (0 = 복셀 그대로). 바닥 높이·기울기, 물체 상자 높이, surface 토픽, 메시가 모두 다듬은 표면에서 나온다 |
+| `smooth_lambda` | 0.5 | 한 번에 점을 이웃 평균 쪽으로 당기는 비율 (0 ~ 1) |
+| `smooth_mu` | -0.53 | 당긴 뒤 되미는 비율 (-1 ~ 0). 면이 줄지 않게 \|μ\|를 λ보다 조금 크게 |
 
 TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`)을 바꾸면 지도를 처음부터 다시 쌓습니다. 쌓기는 node 자체의 작업 스레드에서 돌아 executor를 막지 않고, 밀리면 가장 새 클라우드가 이깁니다. `stats()`는 쓰는 장치(예: `"mps: Apple M1 Max"`), TSDF 블록, 표면 칸, 물체, 쌓은 클라우드 수, 몸 모양 수, 마지막 클라우드에서 자기 몸이라 버린 점 수를 돌려줍니다.
 

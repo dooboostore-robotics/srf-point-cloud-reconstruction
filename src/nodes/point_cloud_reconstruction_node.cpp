@@ -27,6 +27,9 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   });
   max_range_m_ = declare_parameter<double>("max_range_m", 3.0, positive);
   integrate_period_ = declare_parameter<double>("integrate_period", 0.2, positive);
+  smooth_ = declare_parameter<std::int64_t>("smooth", 10, [](const std::int64_t& v) { return v >= 0 && v <= 100; });
+  smooth_lambda_ = declare_parameter<double>("smooth_lambda", 0.5, [](const double& v) { return v > 0.0 && v <= 1.0; });
+  smooth_mu_ = declare_parameter<double>("smooth_mu", -0.53, [](const double& v) { return v < 0.0 && v >= -1.0; });
   const std::string cloud_topic = declare_parameter<std::string>("cloud_topic", "camera/depth/color/points");
   const std::string map_topic = declare_parameter<std::string>("map_topic", "map");
   const std::string objects_topic = declare_parameter<std::string>("objects_topic", "point_cloud_reconstruction/objects");
@@ -206,7 +209,8 @@ void PointCloudReconstructionNode::integrate_loop() {
     }
     map->integrate(points, colors, map_from_camera, cloud.header.stamp);
 
-    const auto surface = map->surface();
+    auto surface = map->surface();  // 다듬은 표면 하나로 바닥 · 물체 · surface 토픽 · 메시를 낸다
+    smooth_surface(surface, options.voxel_size, static_cast<int>(smooth_.value()), smooth_lambda_.value(), smooth_mu_.value());
     std::shared_ptr<const MapMask> mask;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -251,7 +255,9 @@ void PointCloudReconstructionNode::integrate_loop() {
     {
       std::lock_guard<std::mutex> lock(listener_mutex_);
       if (mesh_listener_) {
-        auto mesh = std::make_shared<const TsdfMesh>(map->mesh());
+        auto built = map->mesh();
+        smooth_mesh(built, static_cast<int>(smooth_.value()), smooth_lambda_.value(), smooth_mu_.value());
+        auto mesh = std::make_shared<const TsdfMesh>(std::move(built));
         triangles = mesh->triangles.size();
         mesh_listener_(std::move(mesh));
       }

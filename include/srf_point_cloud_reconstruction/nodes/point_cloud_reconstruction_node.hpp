@@ -26,7 +26,9 @@
 //   device "auto" (TSDF 계산 장치: auto = cuda → gpu → mps → cpu · cuda · gpu · mps · cpu — 못 쓰면 다음 것으로),
 //   voxel_size 0.01 (m), truncation 0.04 (m), max_weight 20, decay_half_life 0 (s, 0 = 끔),
 //   depth_noise 0.005 (m — 1 m 에서 depth 잡음 σ, 거리² 로 커진다. 클수록 덜 지운다),
-//   max_range_m 3.0 (카메라에서 이보다 먼 점은 버린다), integrate_period 0.2 (s, 클라우드를 쌓는 간격).
+//   max_range_m 3.0 (카메라에서 이보다 먼 점은 버린다), integrate_period 0.2 (s, 클라우드를 쌓는 간격),
+//   smooth 10 (표면을 Taubin 으로 다듬는 번 수 — 바닥 높이 · 기울기, 물체 상자 높이, surface 토픽, 메시 모두 다듬은 표면으로. 0 = 칸 그대로),
+//   smooth_lambda 0.5 (이웃 평균 쪽으로 당기는 비율, 0 ~ 1), smooth_mu -0.53 (되미는 비율, -1 ~ 0 — |μ| > λ 라야 면이 줄지 않는다).
 //   TSDF 값을 바꾸면 지도를 처음부터 다시 쌓는다
 #include <condition_variable>
 #include <functional>
@@ -89,6 +91,8 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
 
   std::string map_frame_;
   srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, max_range_m_, integrate_period_;
+  srf_engine::Parameter<std::int64_t> smooth_;  // 표면 (바닥 · 물체 상자 · surface 토픽) 과 메시를 다듬는 번 수 (smooth_surface · smooth_mesh)
+  srf_engine::Parameter<double> smooth_lambda_, smooth_mu_;  // Taubin 당김 · 되밈
   srf_engine::Parameter<bool> floor_fit_;  // 장마다 바닥을 z = 0 · 수평으로 맞춘다 (floor_fit.hpp) — 실기 카메라 자세 기울기
   srf_engine::Parameter<std::string> device_;
   srf_engine::Parameter<double> self_filter_padding_;

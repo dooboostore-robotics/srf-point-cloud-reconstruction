@@ -50,6 +50,9 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 | `depth_noise` | 0.005 m | depth σ at 1 m, grows with range² (larger = erases less) |
 | `max_range_m` | 3.0 m | points farther from the camera are dropped |
 | `integrate_period` | 0.2 s | interval between integrated clouds |
+| `smooth` | 10 | Taubin smoothing passes on the surface (0 = raw voxels). Floor height and tilt, object box heights, the surface topic and the mesh all come from the smoothed surface |
+| `smooth_lambda` | 0.5 | how far each point moves toward its neighbors' mean per pass (0 ~ 1) |
+| `smooth_mu` | -0.53 | the push back after each pull (-1 ~ 0); keep \|μ\| slightly above λ so the surface does not shrink |
 
 Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`) rebuilds the map from scratch. Integration runs on the node's own worker thread, so the executor is never blocked; when it falls behind, the newest cloud wins. `stats()` returns the device in use (e.g. `"mps: Apple M1 Max"`), TSDF blocks, surface voxels, objects, integrated clouds, body shapes and the body points dropped from the last cloud.
 

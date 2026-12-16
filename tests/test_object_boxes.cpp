@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "srf_point_cloud_reconstruction/object_boxes.hpp"
+#include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 #include "srf_engine/math.hpp"
 #include "test_framework.hpp"
 
@@ -124,4 +125,21 @@ SRF_TEST(object_boxes_keep_an_object_whose_floor_is_mostly_hidden) {  // the rob
   const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(points);
   CHECK_EQ(std::size_t{1}, boxes.size());
   if (!boxes.empty()) CHECK_NEAR(0.05, boxes[0].z_max - boxes[0].z_min, 0.01);  // still 5 cm, not shaved to 1 cm
+}
+
+SRF_TEST(object_boxes_smoothed_surface_keeps_a_lying_can_tall_and_the_floor_flat) {  // smoothing the 1 cm surface: floor bumps go, the can keeps its height
+  srf_point_cloud_reconstruction::TsdfSurface surface;
+  for (double x = -0.5; x <= 0.5; x += 0.01)  // floor with +-4 mm depth noise, one point per 1 cm voxel
+    for (double y = -0.5; y <= 0.5; y += 0.01) {
+      const int i = static_cast<int>(std::lround(x * 100)), j = static_cast<int>(std::lround(y * 100));
+      surface.positions.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>((((i * 7 + j * 13) % 5 + 5) % 5 - 2) * 0.002)});
+    }
+  std::vector<std::array<float, 3>> can;
+  add_box_surface(can, 0.2, 0.1, 0.0, 0.12, 0.066, 0.066);  // a lying can, 6.6 cm tall
+  for (const auto& p : can) surface.positions.push_back(p);
+  srf_point_cloud_reconstruction::smooth_surface(surface, 0.01, 10);
+  srf_point_cloud_reconstruction::FloorInfo floor;
+  const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(surface.positions, {}, nullptr, &floor);
+  CHECK_EQ(boxes.size(), std::size_t{1});
+  if (!boxes.empty()) CHECK(boxes[0].z_max - boxes[0].z_min > 0.05);  // height above the floor survives
 }

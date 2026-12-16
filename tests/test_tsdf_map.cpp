@@ -217,3 +217,32 @@ SRF_TEST(tsdf_map_keeps_floor_seen_far_and_shallow) {
   for (int i = 15; i < 45; ++i) map.integrate(noisy_floor(far, seed), {}, far, i * 0.2);
   CHECK(region() >= before * 9 / 10);
 }
+
+SRF_TEST(tsdf_map_smooth_mesh_flattens_bumps_without_shrinking) {  // a noisy 1 cm grid: bumps go, the patch keeps its size and height
+  srf_point_cloud_reconstruction::TsdfMesh mesh;
+  const int side = 40;
+  for (int y = 0; y < side; ++y)
+    for (int x = 0; x < side; ++x) {
+      const float bump = ((x * 7 + y * 13) % 5 - 2) * 0.002F;  // +-4 mm, like depth noise on the floor
+      mesh.positions.push_back({x * 0.01F, y * 0.01F, 0.5F + bump});
+      mesh.normals.push_back({0, 0, 1});
+      mesh.colors.push_back({128, 128, 128});
+    }
+  for (int y = 0; y + 1 < side; ++y)
+    for (int x = 0; x + 1 < side; ++x) {
+      const auto i = static_cast<std::uint32_t>(y * side + x);
+      mesh.triangles.push_back({i, i + 1, i + side + 1});
+      mesh.triangles.push_back({i, i + side + 1, i + side});
+    }
+  const auto spread = [&] {
+    double worst = 0.0;
+    for (int y = 5; y < side - 5; ++y)
+      for (int x = 5; x < side - 5; ++x) worst = std::max(worst, std::abs(mesh.positions[static_cast<std::size_t>(y * side + x)][2] - 0.5));
+    return worst;
+  };
+  const double before = spread();
+  srf_point_cloud_reconstruction::smooth_mesh(mesh, 10);
+  CHECK(spread() < before / 3.0);                                                       // bumps smoothed out
+  CHECK(std::abs(mesh.positions[static_cast<std::size_t>(side * side - 1)][0] - 0.39) < 0.01);  // corner stays (no shrink)
+  CHECK(mesh.normals[static_cast<std::size_t>(side * 20 + 20)][2] > 0.99);              // normal still up
+}

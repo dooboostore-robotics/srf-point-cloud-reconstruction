@@ -314,4 +314,97 @@ TsdfMesh TsdfMap::mesh(double min_weight) const {
   return out;
 }
 
+void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda, double mu) {
+  const std::size_t n = mesh.positions.size();
+  if (iterations <= 0 || n == 0) return;
+  std::vector<std::vector<std::uint32_t>> neighbors(n);
+  for (const auto& t : mesh.triangles)
+    for (int k = 0; k < 3; ++k) {
+      const auto a = t[static_cast<std::size_t>(k)], b = t[static_cast<std::size_t>((k + 1) % 3)];
+      neighbors[a].push_back(b);
+      neighbors[b].push_back(a);
+    }
+  for (auto& list : neighbors) {
+    std::sort(list.begin(), list.end());
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+  }
+  std::vector<std::array<float, 3>> next(n);
+  const auto step = [&](float factor) {
+    for (std::size_t i = 0; i < n; ++i) {
+      next[i] = mesh.positions[i];
+      if (neighbors[i].empty()) continue;
+      std::array<float, 3> mean{0, 0, 0};
+      for (const auto j : neighbors[i])
+        for (int k = 0; k < 3; ++k) mean[static_cast<std::size_t>(k)] += mesh.positions[j][static_cast<std::size_t>(k)];
+      for (int k = 0; k < 3; ++k) {
+        const auto kk = static_cast<std::size_t>(k);
+        next[i][kk] += factor * (mean[kk] / static_cast<float>(neighbors[i].size()) - mesh.positions[i][kk]);
+      }
+    }
+    mesh.positions.swap(next);
+  };
+  for (int i = 0; i < iterations; ++i) {
+    step(static_cast<float>(lambda));
+    step(static_cast<float>(mu));
+  }
+  // 법선: 붙은 삼각형 법선의 (넓이) 합 — 삼각형은 앞면이 빈 쪽을 본다
+  std::vector<std::array<float, 3>> normals(n, std::array<float, 3>{0, 0, 0});
+  for (const auto& t : mesh.triangles) {
+    const auto& a = mesh.positions[t[0]];
+    const auto& b = mesh.positions[t[1]];
+    const auto& c = mesh.positions[t[2]];
+    const std::array<float, 3> u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    const std::array<float, 3> f{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+    for (const auto i : t)
+      for (int k = 0; k < 3; ++k) normals[i][static_cast<std::size_t>(k)] += f[static_cast<std::size_t>(k)];
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto& f = normals[i];
+    const float length = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    if (length > 0.0F) mesh.normals[i] = {f[0] / length, f[1] / length, f[2] / length};
+  }
+}
+
+void smooth_surface(TsdfSurface& surface, double voxel_size, int iterations, double lambda, double mu) {
+  auto& p = surface.positions;
+  const std::size_t n = p.size();
+  if (iterations <= 0 || n == 0 || voxel_size <= 0.0) return;
+  const auto cell = [&](const std::array<float, 3>& q) {
+    return std::array<std::int64_t, 3>{static_cast<std::int64_t>(std::floor(q[0] / voxel_size)), static_cast<std::int64_t>(std::floor(q[1] / voxel_size)),
+                                       static_cast<std::int64_t>(std::floor(q[2] / voxel_size))};
+  };
+  std::unordered_map<std::uint64_t, std::uint32_t> index;  // 칸 → 점 (칸마다 점 하나)
+  index.reserve(n);
+  std::vector<std::array<std::int64_t, 3>> cells(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    cells[i] = cell(p[i]);
+    index[key_of(cells[i][0], cells[i][1], cells[i][2])] = static_cast<std::uint32_t>(i);
+  }
+  std::vector<std::vector<std::uint32_t>> neighbors(n);  // 처음 칸으로 한 번 정한다 (다듬는 동안 칸을 넘어도 이웃은 그대로)
+  for (std::size_t i = 0; i < n; ++i)
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+          if (dx == 0 && dy == 0 && dz == 0) continue;
+          const auto found = index.find(key_of(cells[i][0] + dx, cells[i][1] + dy, cells[i][2] + dz));
+          if (found != index.end() && found->second != i) neighbors[i].push_back(found->second);
+        }
+  std::vector<std::array<float, 3>> next(n);
+  const auto step = [&](float factor) {
+    for (std::size_t i = 0; i < n; ++i) {
+      next[i] = p[i];
+      if (neighbors[i].empty()) continue;
+      std::array<float, 3> mean{0, 0, 0};
+      for (const auto j : neighbors[i])
+        for (std::size_t k = 0; k < 3; ++k) mean[k] += p[j][k];
+      for (std::size_t k = 0; k < 3; ++k) next[i][k] += factor * (mean[k] / static_cast<float>(neighbors[i].size()) - p[i][k]);
+    }
+    p.swap(next);
+  };
+  for (int i = 0; i < iterations; ++i) {
+    step(static_cast<float>(lambda));
+    step(static_cast<float>(mu));
+  }
+}
+
 }  // namespace srf_point_cloud_reconstruction
