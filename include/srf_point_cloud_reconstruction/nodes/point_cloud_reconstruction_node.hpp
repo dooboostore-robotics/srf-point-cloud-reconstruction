@@ -15,11 +15,13 @@
 //                      pose = 상자 가운데 (z 는 높이 중간), 방향은 local x = 장축 (가장 긴 쪽 — 세워진 것은 위아래) · y = 가운데 축 ·
 //                      z = 짧은 축, scale = 그 순서의 길이 (m, x ≥ y ≥ z) — object_boxes.hpp box_pose. properties: points (표면 칸 수).
 //                      persistent false — 매번 전부 다시 낸다 (이름 object_<n> 은 그 장 안에서만 고유)
+//     <floor_topic>    MapMarkers — 바닥을 잰 칸 (floor_cell 20 cm) 마다 마커 하나: kind "floor", pose.position = 칸 가운데 · 그 칸 바닥 높이 (map z),
+//                      scale = (칸, 칸, 0), properties: points. 물체 높이는 이 바닥에서 잰다 — 쓰는 쪽이 칸 가운데를 이어 바닥 면으로 그린다
 //     <surface_topic>  PointCloud2 (<map_frame>, x · y · z float32 + rgb) — TSDF 표면 칸마다 점 하나 (칸 안 측정점의 평균 자리 · 색)
 //
 // Parameters (defaults) — 시작 값은 Context::Options::parameters, 실행 중에는 파라미터 서비스로:
 //   cloud_topic "camera/depth/color/points", map_topic "map", objects_topic "point_cloud_reconstruction/objects",
-//   surface_topic "point_cloud_reconstruction/surface", map_frame "map", description_topic "robot_description",
+//   surface_topic "point_cloud_reconstruction/surface", floor_topic "point_cloud_reconstruction/floor", map_frame "map", description_topic "robot_description",
 //   package_path "" (package:// 메시를 찾는 폴더 — <package_path>/<패키지>/<경로>), self_filter_padding 0.02 (m, 몸 모양을 부풀리는 여유. 0 = 몸을 안 뺀다),
 //   device "auto" (TSDF 계산 장치: auto = cuda → gpu → mps → cpu · cuda · gpu · mps · cpu — 못 쓰면 다음 것으로),
 //   voxel_size 0.01 (m), truncation 0.04 (m), max_weight 20, decay_half_life 0 (s, 0 = 끔),
@@ -27,6 +29,7 @@
 //   max_range_m 3.0 (카메라에서 이보다 먼 점은 버린다), integrate_period 0.2 (s, 클라우드를 쌓는 간격).
 //   TSDF 값을 바꾸면 지도를 처음부터 다시 쌓는다
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <cstdint>
 #include <memory>
@@ -39,6 +42,7 @@
 #include "srf_engine/node.hpp"
 #include "srf_point_cloud_reconstruction/object_boxes.hpp"
 #include "srf_point_cloud_reconstruction/robot_body.hpp"
+#include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 #include "srf_tf/buffer.hpp"
 #include "srf_tf/tf_topics.hpp"
 
@@ -54,6 +58,14 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
     std::uint64_t clouds = 0;  // 쌓은 클라우드 수
     std::size_t body_shapes = 0;  // 자기 몸 모양 수 (robot_description 에서)
     std::size_t body_points = 0;  // 마지막 장에서 자기 몸이라 버린 점
+    std::size_t mesh_triangles = 0;  // 마지막 표면 메시의 삼각형 (메시를 받는 쪽이 있을 때)
+    // 바닥 (object_boxes FloorInfo): 잰 칸 수 · 가장 높은 · 낮은 칸 바닥 (m) — 1 cm 넘게 벗어나면 바닥이 떴다 · 꺼졌다
+    std::size_t floor_cells = 0;
+    double floor_highest = 0.0, floor_lowest = 0.0;
+    // floor_fit (실기): 마지막 보정의 카메라 높이 변화 (m) · 기울기 (도), 보정을 못 찾은 장 수 (바닥이 안 보였거나 6° 넘음)
+    bool floor_fit = false;
+    double floor_fit_dz = 0.0, floor_fit_tilt_deg = 0.0;
+    std::uint64_t floor_fit_misses = 0;
   };
 
   // parameters: 위 파라미터의 시작 값 (예: {"package_path", "/…/description"})
@@ -64,6 +76,10 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   PointCloudReconstructionNode& operator=(const PointCloudReconstructionNode&) = delete;
 
   [[nodiscard]] Stats stats() const;
+  // 표면 메시 (TsdfMap::mesh — 꼭짓점마다 카메라 색) 를 쌓을 때마다 받는다 (일하는 스레드에서). 받는 쪽이 있을 때만 만든다.
+  //   같은 프로세스의 화면용 (메시 메시지 타입이 아직 없다). nullptr 로 끊는다 — 끊은 뒤엔 부르지 않는다 (부르는 중이면 끝날 때까지 기다린다)
+  using MeshListener = std::function<void(std::shared_ptr<const TsdfMesh>)>;
+  void set_mesh_listener(MeshListener listener);
   // 다시 만든 세계 (TSDF) 를 비운다 — 다음 장부터 처음부터 쌓는다 (object-detector 창의 초기화 버튼)
   void reset();
 
@@ -81,6 +97,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   std::unique_ptr<srf_tf::TransformListener> tf_listener_;
   srf_engine::Publisher<srf_engine::msgs::MapMarkers> objects_publisher_;
   srf_engine::Publisher<srf_engine::msgs::PointCloud2> surface_publisher_;
+  srf_engine::Publisher<srf_engine::msgs::MapMarkers> floor_publisher_;
 
   mutable std::mutex mutex_;  // 아래 전부
   std::shared_ptr<const MapMask> map_mask_;
@@ -91,6 +108,8 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   bool reset_ = false;
   Stats stats_;
   std::condition_variable cv_;
+  std::mutex listener_mutex_;  // mesh_listener_ (부르는 동안도 잡는다)
+  MeshListener mesh_listener_;
   std::thread worker_;  // TSDF 쌓기 (장마다 수십만 칸 — executor 를 막지 않게)
 
   // 마지막: 먼저 소멸해 콜백이 위의 것을 건드리지 못하게

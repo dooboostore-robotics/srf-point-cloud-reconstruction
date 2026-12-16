@@ -236,6 +236,16 @@ class OpenClBackend final : public TsdfBackend {
     run(decay_, voxels);
   }
 
+  void read(const std::vector<int>& slots, std::vector<float>& out) override {
+    constexpr std::size_t per = static_cast<std::size_t>(kBlockVoxels) * kVoxelFloats;
+    out.resize(slots.size() * per);
+    if (slots.empty()) return;
+    // shortcut: 맨 끝 슬롯까지 한 번에 읽는다 (빈 슬롯도) — 지도가 커서 느리면 슬롯 목록으로 모으는 커널로
+    std::vector<float> all((static_cast<std::size_t>(*std::max_element(slots.begin(), slots.end())) + 1) * per);
+    check(clEnqueueReadBuffer(queue_, voxels_, CL_TRUE, 0, all.size() * sizeof(float), all.data(), 0, nullptr, nullptr), "read voxels");
+    for (std::size_t i = 0; i < slots.size(); ++i) std::copy_n(all.data() + static_cast<std::size_t>(slots[i]) * per, per, out.data() + i * per);
+  }
+
   TsdfSurface surface(const std::vector<int>& slots, const std::vector<std::array<int, 3>>& blocks, float min_weight, float voxel_size) override {
     (void)blocks;
     TsdfSurface out;

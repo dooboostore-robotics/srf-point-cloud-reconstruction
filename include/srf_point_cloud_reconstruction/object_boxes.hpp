@@ -50,8 +50,20 @@ class MapMask {
   std::vector<std::uint8_t> blocked_;
 };
 
+// 바닥을 어떻게 봤는지 (화면에 바닥 면으로): floor_cell 칸마다 잰 바닥 높이. 바닥 점이 모자란 칸은 없다 (이웃 칸 · 0 으로 채워 쓴다)
+struct FloorCell {
+  double x = 0.0, y = 0.0;  // 칸 가운데 (map)
+  double z = 0.0;           // 그 칸 바닥 높이 (map)
+  std::size_t points = 0;   // 잰 점 수
+};
+struct FloorInfo {
+  double cell = 0.0;  // 칸 한 변 (m) = ObjectBoxOptions::floor_cell
+  std::vector<FloorCell> cells;
+  double highest = 0.0, lowest = 0.0;  // 잰 칸 바닥 중 가장 높은 · 낮은 것 (m)
+};
+
 std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>& points, const ObjectBoxOptions& options = {},
-                                         const MapMask* mask = nullptr);
+                                         const MapMask* mask = nullptr, FloorInfo* floor = nullptr);
 
 // 3D 마커 꼴 (MapMarker · ROS Marker 의 pose + scale): 상자 가운데 (z 는 높이 중간) 에, 방향은 축의 길이 순서로 —
 //   local x = 장축 (길이 · 폭 · 높이 중 가장 긴 쪽: 세워진 것은 위아래), local y = 가운데 축, local z = 짧은 축.

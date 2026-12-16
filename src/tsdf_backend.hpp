@@ -44,6 +44,8 @@ class TsdfBackend {
   virtual void integrate(const TsdfFrame& frame, const std::vector<int>& slots, const std::vector<std::array<int, 3>>& blocks,
                          std::vector<std::uint8_t>& empty) = 0;
   virtual void decay(float factor, int slots) = 0;  // 모든 슬롯의 가중치 · 모습 가중치에 곱한다
+  // 슬롯들의 칸 값 그대로 (슬롯마다 kBlockVoxels × kVoxelFloats, 순서대로) — 메시를 CPU 에서 만든다
+  virtual void read(const std::vector<int>& slots, std::vector<float>& out) = 0;
   [[nodiscard]] virtual TsdfSurface surface(const std::vector<int>& slots, const std::vector<std::array<int, 3>>& blocks, float min_weight,
                                             float voxel_size) = 0;
 };

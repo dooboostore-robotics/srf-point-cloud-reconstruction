@@ -52,7 +52,7 @@ bool MapMask::blocked(double x, double y) const {
 }
 
 std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>& points, const ObjectBoxOptions& options,
-                                         const MapMask* mask) {
+                                         const MapMask* mask, FloorInfo* floor) {
   // 0) 그 자리 바닥 높이: floor_cell 칸마다 z = 0 ± floor_band 안 점의 5 백분위 — 물체는 바닥 위에 놓이니 가장 낮은 점들이 바닥이다.
   //   25 백분위였을 때는 로봇이 다가가 바닥이 몸에 가리면 그 칸에 물체 옆면 점만 남아 바닥이 4 ~ 5 cm 로 잡혀
   //   누운 캔 (5 cm) 이 1 cm 짜리로 깎여 사라졌다 (lock on 이 풀렸다, 사용자 2026-12-16)
@@ -61,11 +61,25 @@ std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>
   for (const auto& p : points)
     if (std::abs(p[2]) <= options.floor_band) floor_samples[cell_key(floor_index(p[0]), floor_index(p[1]), 0)].push_back(p[2]);
   std::unordered_map<std::uint64_t, double> floor_z;
+  if (floor != nullptr) *floor = FloorInfo{options.floor_cell, {}, 0.0, 0.0};
   for (auto& [key, zs] : floor_samples) {
     if (zs.size() < options.floor_min_points) continue;
     auto at = zs.begin() + static_cast<std::ptrdiff_t>(zs.size() / 20);
     std::nth_element(zs.begin(), at, zs.end());
     floor_z[key] = *at;
+  }
+  if (floor != nullptr) {
+    for (const auto& p : points) {  // 칸 가운데는 칸 번호에서 — 키에서 되돌리지 않고 점 하나로 칸마다 한 번
+      const auto key = cell_key(floor_index(p[0]), floor_index(p[1]), 0);
+      const auto it = floor_z.find(key);
+      if (it == floor_z.end() || std::abs(p[2]) > options.floor_band) continue;
+      const auto samples = floor_samples.find(key);
+      if (samples->second.empty()) continue;  // 이미 넣은 칸
+      floor->cells.push_back({(static_cast<double>(floor_index(p[0])) + 0.5) * options.floor_cell,
+                              (static_cast<double>(floor_index(p[1])) + 0.5) * options.floor_cell, it->second, samples->second.size()});
+      floor->highest = std::max(floor->highest, it->second), floor->lowest = std::min(floor->lowest, it->second);
+      samples->second.clear();
+    }
   }
   const auto floor_at = [&](double x, double y) {
     const auto gx = floor_index(x), gy = floor_index(y);

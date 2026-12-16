@@ -31,6 +31,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   const std::string map_topic = declare_parameter<std::string>("map_topic", "map");
   const std::string objects_topic = declare_parameter<std::string>("objects_topic", "point_cloud_reconstruction/objects");
   const std::string surface_topic = declare_parameter<std::string>("surface_topic", "point_cloud_reconstruction/surface");
+  const std::string floor_topic = declare_parameter<std::string>("floor_topic", "point_cloud_reconstruction/floor");
   map_frame_ = declare_parameter<std::string>("map_frame", "map");
   const std::string description_topic = declare_parameter<std::string>("description_topic", srf_engine::ROBOT_DESCRIPTION_TOPIC_NAME);
   package_path_ = declare_parameter<std::string>("package_path", "");
@@ -39,6 +40,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   tf_listener_ = std::make_unique<srf_tf::TransformListener>(tf_buffer_, *this);
   objects_publisher_ = create_publisher<srf_engine::msgs::MapMarkers>(objects_topic);
   surface_publisher_ = create_publisher<srf_engine::msgs::PointCloud2>(surface_topic, srf_engine::QOS_SENSOR_DATA);
+  floor_publisher_ = create_publisher<srf_engine::msgs::MapMarkers>(floor_topic);
   map_subscription_ = subscribe<srf_engine::msgs::OccupancyGrid>(map_topic, [this](const srf_engine::msgs::OccupancyGrid& m) {
     auto mask = std::make_shared<const MapMask>(m, 0.05);  // 벽 둘레 5 cm 까지 (위치 추정 오차 · 벽 두께)
     std::lock_guard<std::mutex> lock(mutex_);
@@ -81,6 +83,11 @@ void PointCloudReconstructionNode::reset() {
   cv_.notify_one();  // 새 클라우드를 기다리지 않고 바로 비운다
 }
 
+void PointCloudReconstructionNode::set_mesh_listener(MeshListener listener) {
+  std::lock_guard<std::mutex> lock(listener_mutex_);
+  mesh_listener_ = std::move(listener);
+}
+
 PointCloudReconstructionNode::Stats PointCloudReconstructionNode::stats() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return stats_;
@@ -118,6 +125,13 @@ void PointCloudReconstructionNode::integrate_loop() {
         none.header = {0.0, map_frame_};
         objects_publisher_.publish(std::move(none));
         surface_publisher_.publish(make_cloud({}, {}, map_frame_, 0.0));
+        {
+          std::lock_guard<std::mutex> listener_lock(listener_mutex_);
+          if (mesh_listener_) mesh_listener_(std::make_shared<const TsdfMesh>());
+        }
+        srf_engine::msgs::MapMarkers no_floor;
+        no_floor.header = {0.0, map_frame_};
+        floor_publisher_.publish(std::move(no_floor));
         logger().info("PointCloudReconstructionNode: 초기화 — 다시 만든 세계를 비웠다");
         continue;
       }
@@ -158,10 +172,15 @@ void PointCloudReconstructionNode::integrate_loop() {
       }
     }
     static int floor_logs = 0;
+    bool fit_found = false;
+    double fit_dz = 0.0, fit_tilt = 0.0;
     if (floor_fit_.value()) {
       if (auto c = floor_correction(points, map_from_camera)) {
         floor_fix = c, floor_fix_at = cloud.header.stamp;
         const auto cam = srf_engine::math::apply(*c, map_from_camera.translation);
+        fit_found = true;
+        fit_dz = cam.z - map_from_camera.translation.z;
+        fit_tilt = 2 * std::acos(std::min(1.0, std::abs(c->rotation.w))) * 180 / M_PI;
         if (++floor_logs % 25 == 1)  // 진단: 보정이 바닥을 어디로 옮기나
           logger().info("PointCloudReconstructionNode: 바닥 보정 카메라 높이 %.3f → %.3f m (%+.1f cm) · 기울기 %.1f°", map_from_camera.translation.z, cam.z,
                         (cam.z - map_from_camera.translation.z) * 100, 2 * std::acos(std::min(1.0, std::abs(c->rotation.w))) * 180 / M_PI);
@@ -193,7 +212,9 @@ void PointCloudReconstructionNode::integrate_loop() {
       std::lock_guard<std::mutex> lock(mutex_);
       mask = map_mask_;
     }
-    const auto boxes = find_object_boxes(surface.positions, {}, mask.get());  // 바닥 위 물체: 다시 만든 표면 전체에서 (지도에서 막힌 곳 제외)
+    FloorInfo floor;
+    const ObjectBoxOptions box_options;
+    const auto boxes = find_object_boxes(surface.positions, box_options, mask.get(), &floor);  // 바닥 위 물체: 다시 만든 표면 전체에서 (지도에서 막힌 곳 제외)
     srf_engine::msgs::MapMarkers objects;
     objects.header = {cloud.header.stamp, map_frame_};
     for (std::size_t i = 0; i < boxes.size(); ++i) {
@@ -210,12 +231,44 @@ void PointCloudReconstructionNode::integrate_loop() {
     }
     objects_publisher_.publish(std::move(objects));
     surface_publisher_.publish(make_cloud(surface.positions, surface.colors, map_frame_, cloud.header.stamp));
+    srf_engine::msgs::MapMarkers floor_cells;  // 칸마다 바닥 높이 — 쓰는 쪽이 이어서 면으로 그린다
+    floor_cells.header = {cloud.header.stamp, map_frame_};
+    floor_cells.markers.reserve(floor.cells.size());
+    for (const auto& cell : floor.cells) {
+      srf_engine::msgs::MapMarker m;
+      m.name = "floor_" + std::to_string(floor_cells.markers.size());
+      m.kind = "floor";
+      m.frame_id = map_frame_;
+      m.owner = name();
+      m.pose.position = {cell.x, cell.y, cell.z};
+      m.scale = {floor.cell, floor.cell, 0.0};
+      m.properties = {{"points", std::to_string(cell.points)}};
+      m.persistent = false;
+      floor_cells.markers.push_back(std::move(m));
+    }
+    floor_publisher_.publish(std::move(floor_cells));
+    std::size_t triangles = 0;
+    {
+      std::lock_guard<std::mutex> lock(listener_mutex_);
+      if (mesh_listener_) {
+        auto mesh = std::make_shared<const TsdfMesh>(map->mesh());
+        triangles = mesh->triangles.size();
+        mesh_listener_(std::move(mesh));
+      }
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     stats_.device = map->backend_name();
     stats_.blocks = map->blocks();
     stats_.surface = surface.positions.size();
     stats_.objects = boxes.size();
     stats_.body_points = body_points;
+    stats_.mesh_triangles = triangles;
+    stats_.floor_cells = floor.cells.size();
+    stats_.floor_highest = floor.highest;
+    stats_.floor_lowest = floor.lowest;
+    stats_.floor_fit = floor_fit_.value();
+    if (fit_found) stats_.floor_fit_dz = fit_dz, stats_.floor_fit_tilt_deg = fit_tilt;
+    else if (stats_.floor_fit) ++stats_.floor_fit_misses;
     ++stats_.clouds;
   }
 }

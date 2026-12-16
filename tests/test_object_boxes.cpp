@@ -96,8 +96,14 @@ SRF_TEST(object_boxes_measure_from_the_rebuilt_floor) {  // the rebuilt floor si
   std::vector<std::array<float, 3>> can;
   add_box_surface(can, 0.5, 0.3, 0.0, 0.066, 0.066, 0.12);  // a can standing on the low side
   for (auto p : can) p[2] += -0.01F, points.push_back(p);
-  const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(points);
+  srf_point_cloud_reconstruction::FloorInfo floor;
+  const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(points, {}, nullptr, &floor);
   CHECK_EQ(std::size_t{1}, boxes.size());  // the raised floor is not an object
+  // what the screen draws: one floor height per 20 cm cell, the raised side reads 2.5 cm and the low side -1 cm
+  CHECK(floor.cells.size() >= 100);  // 2 m x 2 m (the edge row at exactly 1.0 m may add a few)
+  CHECK_NEAR(0.025, floor.highest, 0.002);
+  CHECK_NEAR(-0.01, floor.lowest, 0.002);
+  for (const auto& cell : floor.cells) CHECK_NEAR(cell.x < 0 ? 0.025 : -0.01, cell.z, 0.002);
   if (!boxes.empty()) {
     CHECK_NEAR(0.5, boxes[0].x, 0.01);
     CHECK_NEAR(-0.01, boxes[0].z_min, 0.005);  // standing on the floor where it is

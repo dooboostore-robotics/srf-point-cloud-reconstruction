@@ -107,6 +107,12 @@ class CpuBackend final : public TsdfBackend {
     }
   }
 
+  void read(const std::vector<int>& slots, std::vector<float>& out) override {
+    constexpr std::size_t per = static_cast<std::size_t>(kBlockVoxels) * kVoxelFloats;
+    out.resize(slots.size() * per);
+    for (std::size_t i = 0; i < slots.size(); ++i) std::copy_n(voxel(slots[i], 0), per, out.data() + i * per);
+  }
+
   TsdfSurface surface(const std::vector<int>& slots, const std::vector<std::array<int, 3>>& blocks, float min_weight, float voxel_size) override {
     (void)blocks;
     TsdfSurface out;

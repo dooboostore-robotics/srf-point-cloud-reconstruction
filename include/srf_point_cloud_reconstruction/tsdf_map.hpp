@@ -38,6 +38,13 @@ struct TsdfSurface {
   std::vector<std::array<std::uint8_t, 3>> colors;
 };
 
+// 표면 메시 (surface nets): TSDF 거리가 0 을 지나는 자리에 꼭짓점, 이웃 칸끼리 삼각형. 꼭짓점마다 색 (카메라 색) · 법선 (빈 쪽 = 카메라 쪽)
+struct TsdfMesh {
+  std::vector<std::array<float, 3>> positions, normals;  // map 좌표
+  std::vector<std::array<std::uint8_t, 3>> colors;
+  std::vector<std::array<std::uint32_t, 3>> triangles;   // 꼭짓점 번호
+};
+
 namespace tsdf {
 class TsdfBackend;
 }
@@ -54,6 +61,9 @@ class TsdfMap {
                  const srf_engine::msgs::Transform& map_from_camera, double stamp);
   // 표면 칸: 가중치 min_weight 이상, 거리가 칸 크기 3/4 보다 0 에 가깝고, 모습이 남은 칸
   [[nodiscard]] TsdfSurface surface(double min_weight = 2.0) const;
+  // 표면 메시: 꼭짓점 = 거리 부호가 바뀌는 칸 정육면체 (이웃 칸 8 개 중심) 마다 하나 — 0 을 지나는 모서리 자리의 평균.
+  //   이웃 칸 사이 부호가 바뀌면 그 모서리를 둘러싼 정육면체 4 개의 꼭짓점을 네모 (삼각형 둘) 로. 가중치 min_weight 미만 · 모습이 없는 칸은 비운다
+  [[nodiscard]] TsdfMesh mesh(double min_weight = 2.0) const;
   [[nodiscard]] std::size_t blocks() const { return blocks_.size(); }
   [[nodiscard]] const TsdfOptions& options() const { return options_; }
   [[nodiscard]] const std::string& backend_name() const { return backend_name_; }

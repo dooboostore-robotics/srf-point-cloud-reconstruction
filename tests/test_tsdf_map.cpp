@@ -38,6 +38,34 @@ SRF_TEST(tsdf_map_forgets_a_removed_object) {
   CHECK(map.surface().positions.size() > 1000);          // the wall stays
 }
 
+SRF_TEST(tsdf_map_mesh_is_the_wall_facing_the_camera) {  // surface nets: triangles on the wall at z = 1, facing the camera (-z)
+  srf_point_cloud_reconstruction::TsdfMap map;
+  const srf_engine::msgs::Transform camera;
+  std::vector<std::array<std::uint8_t, 3>> colors(scene(false).size(), std::array<std::uint8_t, 3>{200, 40, 40});
+  for (int i = 0; i < 5; ++i) map.integrate(scene(false), colors, camera, i * 0.2);
+  const auto mesh = map.mesh();
+  CHECK(mesh.triangles.size() > 1000);
+  CHECK_EQ(mesh.positions.size(), mesh.colors.size());
+  double worst = 0.0, nz = 0.0;
+  for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+    worst = std::max(worst, std::abs(mesh.positions[i][2] - 1.0));
+    nz += mesh.normals[i][2];
+  }
+  CHECK(worst < 0.015);                                          // on the wall (within a voxel and a half)
+  CHECK(nz / static_cast<double>(mesh.positions.size()) < -0.9);  // facing the camera
+  CHECK(mesh.colors[0][0] > 150 && mesh.colors[0][1] < 90);        // the wall's red
+  for (const auto& t : mesh.triangles) {  // front face (right hand) also faces the camera
+    const auto& a = mesh.positions[t[0]];
+    const auto& b = mesh.positions[t[1]];
+    const auto& c = mesh.positions[t[2]];
+    const double fz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (fz > 1e-9) {
+      CHECK(fz <= 1e-9);
+      break;
+    }
+  }
+}
+
 namespace {
 
 // Camera 0.4 m up looking 45° down at the floor; optional box (6.6 x 6.6 x 12 cm) 0.4 m ahead. Points in the optical frame.
@@ -130,6 +158,9 @@ SRF_TEST(tsdf_map_gpu_matches_cpu) {
   CHECK(a > 1000);
   CHECK(b + b / 50 >= a && a + a / 50 >= b);  // within 2 %
   CHECK_EQ(cpu.blocks(), gpu.blocks());
+  const auto ma = cpu.mesh().triangles.size(), mb = gpu.mesh().triangles.size();  // the mesh reads the voxels back from the GPU
+  CHECK(ma > 1000);
+  CHECK(mb + mb / 50 >= ma && ma + ma / 50 >= mb);
 }
 
 namespace {
