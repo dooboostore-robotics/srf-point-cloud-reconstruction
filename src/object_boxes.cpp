@@ -93,30 +93,39 @@ std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>
   };
   std::vector<float> height(points.size());  // 그 자리 바닥에서 잰 높이
   for (std::size_t i = 0; i < points.size(); ++i) height[i] = static_cast<float>(points[i][2] - floor_at(points[i][0], points[i][1]));
-  // 1) 바닥 위 점을 칸으로 (칸 → 그 칸의 점 번호들)
+  // 1) 바닥 위 점을 칸으로 (칸 → 그 칸의 점 번호들). 지도에 이미 있는 자리 (벽 · 아는 장애물 + 여유) 의 점은 "막힌" 칸 —
+  //   덩어리를 시작하지 못하고, 밖에서 시작한 덩어리가 그 자리 기둥의 맨 위 칸일 때만 붙인다 (아래 2).
+  //   벽 둘레 점을 그냥 버리면 벽에 붙어 누운 캔이 지도 칸 (5 cm) + 여유 (5 cm) 만큼 깎여 12 cm 가 6 cm 로 나왔다 (사용자 2026-12-16)
   struct Cell {
     std::array<std::int64_t, 3> index;
     std::vector<std::size_t> members;
     int component = -1;
+    bool open = false;  // 지도에 없는 자리의 점이 하나라도 있다
   };
   std::unordered_map<std::uint64_t, std::size_t> lookup;
+  std::unordered_map<std::uint64_t, std::int64_t> column_top;  // 바닥 칸 기둥 (x, y) 마다 가장 높은 칸 (z 번호) — 벽 면은 위로 이어진다
   std::vector<Cell> cells;
   for (std::size_t i = 0; i < points.size(); ++i) {
     const auto& p = points[i];
     if (height[i] < options.min_height || height[i] > options.max_height) continue;
-    if (mask != nullptr && mask->blocked(p[0], p[1])) continue;  // 지도에 이미 있는 것 (벽 · 아는 장애물)
+    const bool blocked = mask != nullptr && mask->blocked(p[0], p[1]);
     const std::array<std::int64_t, 3> index{static_cast<std::int64_t>(std::floor(p[0] / options.cell)),
                                             static_cast<std::int64_t>(std::floor(p[1] / options.cell)),
                                             static_cast<std::int64_t>(std::floor(height[i] / options.cell))};
     const auto [it, fresh] = lookup.try_emplace(cell_key(index[0], index[1], index[2]), cells.size());
-    if (fresh) cells.push_back({index, {}, -1});
+    if (fresh) cells.push_back({index, {}, -1, false});
     cells[it->second].members.push_back(i);
+    if (!blocked) cells[it->second].open = true;
+    auto [top, first] = column_top.try_emplace(cell_key(index[0], index[1], 0), index[2]);
+    if (!first) top->second = std::max(top->second, index[2]);
   }
+  // 막힌 칸은 그 기둥의 맨 위 (한 칸 여유) 일 때만 덩어리에 든다 — 벽에 붙은 물체 윗면은 들고, 벽 면 (더 위로 이어짐) 은 안 든다
+  const auto joins = [&](const Cell& cell) { return cell.open || column_top[cell_key(cell.index[0], cell.index[1], 0)] <= cell.index[2] + 1; };
   // 2) 맞닿은 칸 (26 이웃) 끼리 한 덩어리
   std::vector<ObjectBox> boxes;
   std::vector<std::size_t> stack, members;
   for (std::size_t start = 0; start < cells.size(); ++start) {
-    if (cells[start].component >= 0) continue;
+    if (cells[start].component >= 0 || !cells[start].open) continue;  // 막힌 칸에서는 시작하지 않는다 (지도에 있는 것)
     const int component = static_cast<int>(start);
     cells[start].component = component;
     stack.assign(1, start);
@@ -129,7 +138,7 @@ std::vector<ObjectBox> find_object_boxes(const std::vector<std::array<float, 3>>
         for (int dy = -1; dy <= 1; ++dy)
           for (int dz = -1; dz <= 1; ++dz) {
             const auto found = lookup.find(cell_key(cell.index[0] + dx, cell.index[1] + dy, cell.index[2] + dz));
-            if (found == lookup.end() || cells[found->second].component >= 0) continue;
+            if (found == lookup.end() || cells[found->second].component >= 0 || !joins(cells[found->second])) continue;
             cells[found->second].component = component;
             stack.push_back(found->second);
           }

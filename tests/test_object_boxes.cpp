@@ -1,3 +1,4 @@
+#include <algorithm>
 // find_object_boxes: separate objects on the floor become separate boxes with the right size; walls and the map's walls do not
 #include <array>
 #include <cmath>
@@ -76,6 +77,29 @@ SRF_TEST(object_boxes_skips_what_the_map_already_has) {
   const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(points, {}, &mask);
   CHECK_EQ(std::size_t{1}, boxes.size());
   if (!boxes.empty()) CHECK_NEAR(0.30, boxes[0].x, 0.01);
+}
+
+SRF_TEST(object_boxes_keeps_an_object_lying_against_a_wall_whole) {  // a can lying with an end near the wall: the map mask must not shave it, the wall face stays out
+  std::vector<std::array<float, 3>> points;
+  for (double x = 0.5; x <= 1.5; x += 0.01)  // floor
+    for (double y = 0.5; y <= 1.5; y += 0.01)
+      if (x < 0.98) points.push_back({static_cast<float>(x), static_cast<float>(y), 0.0F});
+  for (double y = 0.5; y <= 1.5; y += 0.005)  // the wall face at x = 0.98, 18 cm tall
+    for (double z = 0.0; z <= 0.18; z += 0.005) points.push_back({0.98F, static_cast<float>(y), static_cast<float>(z)});
+  add_box_surface(points, 0.89, 1.0, 0.0, 0.12, 0.066, 0.066);  // the can, lying with one end 3 cm off the wall (0.83 … 0.95)
+  add_box_surface(points, 0.86, 0.75, 0.0, 0.066, 0.066, 0.066);     // a second can sitting right at the mask edge
+  srf_engine::msgs::OccupancyGrid map;
+  map.info.resolution = 0.05, map.info.width = 40, map.info.height = 40;
+  map.data.assign(1600, 0);
+  for (int y = 0; y < 40; ++y) map.data[static_cast<std::size_t>(y) * 40 + 19] = 100;  // the wall cell x = 0.95 … 1.00
+  const srf_point_cloud_reconstruction::MapMask mask(map, 0.05);  // blocks x from 0.90 on
+  const auto boxes = srf_point_cloud_reconstruction::find_object_boxes(points, {}, &mask);
+  const auto can = std::find_if(boxes.begin(), boxes.end(), [](const auto& b) { return std::abs(b.y - 1.0) < 0.05; });
+  CHECK(can != boxes.end());
+  if (can != boxes.end()) {
+    CHECK(can->length > 0.10);  // the whole 12 cm, not the 6 cm left outside the mask
+    CHECK(can->x < 0.95);       // the wall face is not part of it
+  }
 }
 
 SRF_TEST(object_boxes_marker_pose_orders_axes) {  // a flat lid: the short axis goes up
