@@ -17,16 +17,23 @@
 //                      persistent false — 매번 전부 다시 낸다 (이름 object_<n> 은 그 장 안에서만 고유)
 //     <floor_topic>    MapMarkers — 바닥을 잰 칸 (floor_cell 20 cm) 마다 마커 하나: kind "floor", pose.position = 칸 가운데 · 그 칸 바닥 높이 (map z),
 //                      scale = (칸, 칸, 0), properties: points. 물체 높이는 이 바닥에서 잰다 — 쓰는 쪽이 칸 가운데를 이어 바닥 면으로 그린다
-//     <surface_topic>  PointCloud2 (<map_frame>, x · y · z float32 + rgb) — TSDF 표면 칸마다 점 하나 (칸 안 측정점의 평균 자리 · 색)
+//     <surface_topic>  PointCloud2 (<map_frame>, x · y · z float32 + rgb) — TSDF 표면 칸마다 점 하나 (칸 안 측정점의 평균 자리 · 색). 3D 지도
+//     <points_topic>   PointCloud2 (클라우드 frame_id 그대로 · 그 장의 시각) — 자기 몸을 뺀 이번 장. 위치 추정 (cartographer) 의 입력
 //
 // Parameters (defaults) — 시작 값은 Context::Options::parameters, 실행 중에는 파라미터 서비스로:
 //   cloud_topic "camera/depth/color/points", map_topic "map", objects_topic "point_cloud_reconstruction/objects",
-//   surface_topic "point_cloud_reconstruction/surface", floor_topic "point_cloud_reconstruction/floor", map_frame "map", description_topic "robot_description",
+//   surface_topic "map_surface", points_topic "points" (둘 다 srf_engine 의 공식 이름),
+//   loaded_surface_topic "map_surface_loaded" (불러온 지도의 3D 표면 — map_server 가 load 때 내고 unload 때 빈 것을 낸다. 받으면 쌓던 것을 비우고
+//   그것을 바탕으로 깐다: surface_topic 에는 바탕 + 새로 쌓은 것이 나간다 (같은 칸은 새로 쌓은 것. 바탕의 점은 rgb 의 맨 위 바이트가 1). "" = 안 받는다),
+//   occluded_clear_m 0.0 (예: 1.5 — 다시 본 화각에서 이번 표면 (이웃 3x3 모두) 보다 truncation 넘게 · 이 거리 안쪽 뒤의 옛 칸을 지운다:
+//   옮긴 물체 속에 갇힌 옛 표면. 그 안쪽의 진짜 뒷면 (얇은 상자 · 상자 바로 뒤 벽) 도 앞에서 보는 동안 지워지고 뒤에서 다시 보면 쌓인다), clear_cloud_topic "" (예: "lidar/points" — 360° 3D 라이다: 표면은 안 만들고, 그 광선이 지나간 칸만 비운다. 카메라가 안 보는 옆 · 뒤 ·
+//   위에서 옮겨진 물체의 자국이 지워진다. "" = 안 받는다), slam_status_topic "" (예: "slam_status" — SLAM 이 바뀔 때마다 (멈춤 · 새 탐사 · 위치 추정) 쌓던 것을 비우고, idle 인 동안은 쌓지도 내지도 않는다. "" = 안 본다), floor_topic "point_cloud_reconstruction/floor", map_frame "map", description_topic "robot_description",
 //   package_path "" (package:// 메시를 찾는 폴더 — <package_path>/<패키지>/<경로>), self_filter_padding 0.02 (m, 몸 모양을 부풀리는 여유. 0 = 몸을 안 뺀다),
 //   device "auto" (TSDF 계산 장치: auto = cuda → gpu → mps → cpu · cuda · gpu · mps · cpu — 못 쓰면 다음 것으로),
 //   voxel_size 0.01 (m), truncation 0.04 (m), max_weight 20, decay_half_life 0 (s, 0 = 끔),
 //   depth_noise 0.005 (m — 1 m 에서 depth 잡음 σ, 거리² 로 커진다. 클수록 덜 지운다),
-//   max_range_m 3.0 (카메라에서 이보다 먼 점은 버린다), integrate_period 0.2 (s, 클라우드를 쌓는 간격),
+//   max_range_m 3.0 (카메라에서 이보다 먼 점은 표면으로 쌓지 않는다), clear_range_m 0 (이 거리까지의 먼 점은 그 앞 칸을 비우는 데만 쓴다 —
+//   옮겨진 물체의 자국이 뒤의 먼 벽을 볼 때 지워진다. max_range_m 이하 = 끔), integrate_period 0.2 (s, 클라우드를 쌓는 간격),
 //   mesher "surface_nets" (메시 리스너에 줄 표면 메시를 만드는 방법: surface_nets · marching_cubes — surface_mesher.hpp),
 //   smooth 10 (표면을 Taubin 으로 다듬는 번 수 — 바닥 높이 · 기울기, 물체 상자 높이, surface 토픽, 메시 모두 다듬은 표면으로. 0 = 칸 그대로),
 //   smooth_lambda 0.5 (이웃 평균 쪽으로 당기는 비율, 0 ~ 1), smooth_mu -0.53 (되미는 비율, -1 ~ 0 — |μ| > λ 라야 면이 줄지 않는다).
@@ -89,9 +96,12 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
  private:
   void on_cloud(const srf_engine::msgs::PointCloud2& cloud);
   void integrate_loop();
+  void clear_with(const srf_engine::msgs::PointCloud2& cloud, TsdfMap& map);  // 360° 클라우드를 정육면체 여섯 면으로 나눠 비우기만
 
   std::string map_frame_;
-  srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, max_range_m_, integrate_period_;
+  srf_engine::Parameter<double> occluded_clear_m_;  // 다시 본 화각: 이번 표면보다 이만큼 안쪽 뒤의 옛 칸을 지운다 (0 = 안 한다)
+  srf_engine::Parameter<double> clear_miss_range_m_, clear_miss_min_deg_, clear_miss_max_deg_, clear_miss_ring_deg_;
+  srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, clear_range_m_, max_range_m_, integrate_period_;
   srf_engine::Parameter<std::int64_t> smooth_;  // 표면 (바닥 · 물체 상자 · surface 토픽) 과 메시를 다듬는 번 수 (smooth_surface · smooth_mesh)
   srf_engine::Parameter<double> smooth_lambda_, smooth_mu_;  // Taubin 당김 · 되밈
   srf_engine::Parameter<bool> floor_fit_;  // 장마다 바닥을 z = 0 · 수평으로 맞춘다 (floor_fit.hpp) — 실기 카메라 자세 기울기
@@ -103,12 +113,17 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   std::unique_ptr<srf_tf::TransformListener> tf_listener_;
   srf_engine::Publisher<srf_engine::msgs::MapMarkers> objects_publisher_;
   srf_engine::Publisher<srf_engine::msgs::PointCloud2> surface_publisher_;
+  srf_engine::Publisher<srf_engine::msgs::PointCloud2> points_publisher_;
   srf_engine::Publisher<srf_engine::msgs::MapMarkers> floor_publisher_;
 
   mutable std::mutex mutex_;  // 아래 전부
   std::shared_ptr<const MapMask> map_mask_;
+  std::shared_ptr<const TsdfSurface> loaded_surface_;  // 불러온 지도의 3D 표면 (없으면 nullptr)
+  std::string slam_mode_;  // 마지막 slam_status (slam_status_topic 이 "" 이면 늘 "")
   std::shared_ptr<const std::vector<BodyShape>> body_;  // 자기 몸 모양 (robot_description)
   std::optional<srf_engine::msgs::PointCloud2> pending_;  // 쌓을 다음 클라우드 (일하는 스레드에 넘긴다)
+  std::optional<srf_engine::msgs::PointCloud2> pending_clear_;  // 비우기만 할 다음 클라우드 (clear_cloud_topic)
+  double last_cleared_ = -1.0;
   double last_integrated_ = -1.0;
   bool closing_ = false;
   bool reset_ = false;
@@ -123,6 +138,9 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   srf_engine::Subscription<srf_engine::msgs::OccupancyGrid> map_subscription_;
   srf_engine::Subscription<srf_engine::msgs::String> description_subscription_;
   srf_engine::Subscription<srf_engine::msgs::PointCloud2> cloud_subscription_;
+  srf_engine::Subscription<srf_engine::msgs::PointCloud2> loaded_surface_subscription_;
+  srf_engine::Subscription<srf_engine::msgs::String> slam_status_subscription_;
+  srf_engine::Subscription<srf_engine::msgs::PointCloud2> clear_subscription_;
 };
 
 }  // namespace srf_point_cloud_reconstruction

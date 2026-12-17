@@ -32,6 +32,8 @@ struct TsdfFrame {
   std::vector<float> color;    // cols*rows*3, 그 색 (0 ~ 255)
   float voxel_size = 0.01F, truncation = 0.04F, max_weight = 20.0F;
   float depth_noise = 0.005F;  // 1 m 에서 depth 잡음 σ (m) — 거리² 로 커진다
+  bool clear_only = false;
+  float occluded_clear = 0.0F;  // > 0: 이번 장 표면 (3x3 이웃 모두) 보다 이만큼 안쪽 뒤의 칸은 지운다 (옮긴 물체 속에 갇힌 옛 표면). 0 = 안 한다     // 비우기만: 측정 앞의 확실히 빈 칸만 고치고, 표면 근처 칸은 건드리지 않는다 (색 없는 센서 — 3D 라이다)
 };
 
 class TsdfBackend {

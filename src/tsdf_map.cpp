@@ -6,6 +6,7 @@
 #include <exception>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "srf_engine/math.hpp"
 #include "srf_point_cloud_reconstruction/surface_mesher.hpp"
@@ -49,10 +50,11 @@ TsdfMap::TsdfMap(TsdfOptions options) : options_(std::move(options)) {
 TsdfMap::~TsdfMap() = default;
 
 void TsdfMap::integrate(const std::vector<std::array<float, 3>>& points, const std::vector<std::array<std::uint8_t, 3>>& colors,
-                        const srf_engine::msgs::Transform& map_from_camera, double stamp) {
-  const double size = options_.voxel_size, trunc = options_.truncation, range_max = options_.max_range;
+                        const srf_engine::msgs::Transform& map_from_camera, double stamp, bool clear_only) {
+  const double size = options_.voxel_size, trunc = options_.truncation, range_max = clear_only ? 0.0 : options_.max_range;
+  const double range_clear = std::max(options_.max_range, options_.clear_range);  // 이보다 가까운 측정은 그 앞을 비운다. range_max 를 넘는 것은 표면을 만들지 않는다
   try {
-    if (options_.decay_half_life > 0.0 && last_stamp_ >= 0.0 && stamp > last_stamp_ && capacity_ > 0)
+    if (!clear_only && options_.decay_half_life > 0.0 && last_stamp_ >= 0.0 && stamp > last_stamp_ && capacity_ > 0)
       backend_->decay(static_cast<float>(std::pow(0.5, (stamp - last_stamp_) / options_.decay_half_life)), capacity_);
     last_stamp_ = stamp;
 
@@ -61,7 +63,7 @@ void TsdfMap::integrate(const std::vector<std::array<float, 3>>& points, const s
     std::size_t usable_count = 0;
     const auto usable = [&](const std::array<float, 3>& p, double& range) {
       range = std::sqrt(double{p[0]} * p[0] + double{p[1]} * p[1] + double{p[2]} * p[2]);
-      return std::isfinite(range) && p[2] > 0.05F && range <= range_max;
+      return std::isfinite(range) && p[2] > 0.05F && range <= range_clear;
     };
     for (const auto& p : points) {
       double range = 0.0;
@@ -83,6 +85,8 @@ void TsdfMap::integrate(const std::vector<std::array<float, 3>>& points, const s
     frame.color.assign(cells * 3, 160.0F);
     frame.voxel_size = static_cast<float>(size), frame.truncation = static_cast<float>(trunc), frame.max_weight = static_cast<float>(options_.max_weight);
     frame.depth_noise = static_cast<float>(options_.depth_noise);
+    frame.clear_only = clear_only;
+    frame.occluded_clear = static_cast<float>(options_.occluded_clear);
     for (std::size_t i = 0; i < points.size(); ++i) {
       const auto& p = points[i];
       double range = 0.0;
@@ -113,7 +117,7 @@ void TsdfMap::integrate(const std::vector<std::array<float, 3>>& points, const s
     std::vector<int> fresh;
     for (std::size_t at = 0; at < cells; ++at) {
       const float d = frame.nearest[at];
-      if (!std::isfinite(d)) continue;
+      if (!std::isfinite(d) || d > range_max) continue;  // 먼 측정 (비우기만) 은 새 블록을 만들지 않는다
       const double px = frame.point[at * 3], py = frame.point[at * 3 + 1], pz = frame.point[at * 3 + 2];
       const double ux = (px - origin.x) / d, uy = (py - origin.y) / d, uz = (pz - origin.z) / d;
       std::uint64_t last = ~0ULL;
@@ -153,7 +157,7 @@ void TsdfMap::integrate(const std::vector<std::array<float, 3>>& points, const s
       const auto& b = slot_blocks_[static_cast<std::size_t>(slot)];
       const auto q = srf_engine::math::apply(camera_from_map, srf_engine::msgs::Vector3{(b[0] + 0.5) * block, (b[1] + 0.5) * block, (b[2] + 0.5) * block});
       const double distance = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
-      if (q.z < -radius || distance > range_max + trunc + radius) continue;
+      if (q.z < -radius || distance > range_clear + trunc + radius) continue;
       if (q.z > radius) {  // 카메라에서 떨어진 블록: 측정 격자 밖이면 볼 일이 없다
         const double margin = radius / (q.z - radius) + step;
         const double u = q.x / q.z, v = q.y / q.z;
@@ -257,6 +261,22 @@ void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda, double mu) {
   recompute_normals(mesh);
 }
 
+void append_uncovered(TsdfSurface& live, const TsdfSurface& base, double voxel_size) {
+  if (base.positions.empty() || voxel_size <= 0.0) return;
+  const auto key = [&](const std::array<float, 3>& q) {
+    return key_of(static_cast<std::int64_t>(std::floor(q[0] / voxel_size)), static_cast<std::int64_t>(std::floor(q[1] / voxel_size)),
+                  static_cast<std::int64_t>(std::floor(q[2] / voxel_size)));
+  };
+  std::unordered_set<std::uint64_t> covered;
+  covered.reserve(live.positions.size());
+  for (const auto& p : live.positions) covered.insert(key(p));
+  for (std::size_t i = 0; i < base.positions.size(); ++i) {
+    if (covered.count(key(base.positions[i])) != 0) continue;
+    live.positions.push_back(base.positions[i]);
+    live.colors.push_back(i < base.colors.size() ? base.colors[i] : std::array<std::uint8_t, 3>{180, 180, 180});
+  }
+}
+
 void smooth_surface(TsdfSurface& surface, double voxel_size, int iterations, double lambda, double mu) {
   auto& p = surface.positions;
   const std::size_t n = p.size();
@@ -297,6 +317,65 @@ void smooth_surface(TsdfSurface& surface, double voxel_size, int iterations, dou
     step(static_cast<float>(lambda));
     step(static_cast<float>(mu));
   }
+}
+
+void TsdfMap::clear_360(const std::vector<std::array<float, 3>>& points, const srf_engine::msgs::Transform& map_from_sensor, double stamp) {
+  using V = std::array<double, 3>;
+  const auto cross = [](const V& a, const V& b) { return V{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; };
+  static const V forwards[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  for (const V& f : forwards) {
+    const V up = std::abs(f[2]) > 0.5 ? V{1, 0, 0} : V{0, 0, 1};
+    const V right = cross(f, up), down = cross(f, right);  // 광학 프레임: x 오른쪽 · y 아래 · z 앞 (x × y = z)
+    std::vector<std::array<float, 3>> face;
+    for (const auto& p : points) {
+      const double x = right[0] * p[0] + right[1] * p[1] + right[2] * p[2], y = down[0] * p[0] + down[1] * p[1] + down[2] * p[2],
+                   z = f[0] * p[0] + f[1] * p[1] + f[2] * p[2];
+      if (z > 0.0 && z >= std::abs(x) && z >= std::abs(y)) face.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});
+    }
+    if (face.empty()) continue;
+    // sensor_from_face 회전 = 열 (right, down, f) → 사원수
+    const double m00 = right[0], m01 = down[0], m02 = f[0], m10 = right[1], m11 = down[1], m12 = f[1], m20 = right[2], m21 = down[2], m22 = f[2];
+    srf_engine::msgs::Transform sensor_from_face;
+    const double trace = m00 + m11 + m22;
+    auto& q = sensor_from_face.rotation;
+    if (trace > 0) {
+      const double s = 0.5 / std::sqrt(trace + 1.0);
+      q.w = 0.25 / s, q.x = (m21 - m12) * s, q.y = (m02 - m20) * s, q.z = (m10 - m01) * s;
+    } else if (m00 > m11 && m00 > m22) {
+      const double s = 2.0 * std::sqrt(1.0 + m00 - m11 - m22);
+      q.w = (m21 - m12) / s, q.x = 0.25 * s, q.y = (m01 + m10) / s, q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+      const double s = 2.0 * std::sqrt(1.0 + m11 - m00 - m22);
+      q.w = (m02 - m20) / s, q.x = (m01 + m10) / s, q.y = 0.25 * s, q.z = (m12 + m21) / s;
+    } else {
+      const double s = 2.0 * std::sqrt(1.0 + m22 - m00 - m11);
+      q.w = (m10 - m01) / s, q.x = (m02 + m20) / s, q.y = (m12 + m21) / s, q.z = 0.25 * s;
+    }
+    integrate(face, {}, srf_engine::math::compose(map_from_sensor, sensor_from_face), stamp, true);
+  }
+}
+
+void add_lidar_misses(std::vector<std::array<float, 3>>& points, double range, double min_deg, double max_deg, double ring_deg) {
+  constexpr double kDeg = 180.0 / M_PI;
+  const double kRing = ring_deg;
+  if (kRing <= 0.0) return;
+  const int rows = static_cast<int>(std::floor((max_deg - min_deg) / kRing)) + 1;
+  if (rows <= 0 || range <= 0.0) return;
+  std::vector<char> hit(static_cast<std::size_t>(rows) * 360, 0);
+  for (const auto& p : points) {
+    const double elevation = std::atan2(p[2], std::hypot(p[0], p[1])) * kDeg;
+    const long row = std::lround((elevation - min_deg) / kRing);
+    if (row < 0 || row >= rows) continue;
+    const int col = static_cast<int>(std::floor(std::atan2(p[1], p[0]) * kDeg + 360.0)) % 360;
+    for (int d = -1; d <= 1; ++d) hit[static_cast<std::size_t>(row) * 360 + static_cast<std::size_t>((col + d + 360) % 360)] = 1;  // 맞은 점 옆 칸도: 그 사이로 지우지 않는다
+  }
+  for (int row = 0; row < rows; ++row)
+    for (int col = 0; col < 360; ++col) {
+      if (hit[static_cast<std::size_t>(row) * 360 + static_cast<std::size_t>(col)]) continue;
+      const double e = (min_deg + kRing * row) / kDeg, a = (col + 0.5) / kDeg;
+      points.push_back({static_cast<float>(range * std::cos(e) * std::cos(a)), static_cast<float>(range * std::cos(e) * std::sin(a)),
+                        static_cast<float>(range * std::sin(e))});
+    }
 }
 
 }  // namespace srf_point_cloud_reconstruction

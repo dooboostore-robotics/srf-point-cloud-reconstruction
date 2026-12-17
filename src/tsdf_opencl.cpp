@@ -28,7 +28,7 @@ const char* kKernels = R"CL(
 #define SHOW_SAMPLES 2.0f
 #define APPEARANCE_WEIGHT 5.0f
 
-// p: camera_from_map 3x4 (0..11), u0, v0, step, voxel_size (12..15)
+// p: camera_from_map 3x4 (0..11), u0, v0, step, voxel_size (12..15), clear_only (16), occluded_clear (17)
 __kernel void integrate_voxel(__global float* vox, __global const int* slots, __global const int* blocks,
                               __global const float* nearest, __global const float* point, __global const float* color,
                               __global const float* p, const int cols, const int rows, const float trunc, const float maxw,
@@ -48,7 +48,7 @@ __kernel void integrate_voxel(__global float* vox, __global const int* slots, __
   const int row = (int)floor((qy / qz - p[13]) / p[14]);
   if (col < 0 || row < 0 || col >= cols || row >= rows) return;
   const float distance = sqrt(qx * qx + qy * qy + qz * qz);
-  float measured = INFINITY, best2 = INFINITY;
+  float measured = INFINITY, best2 = INFINITY, farthest = 0.0f;
   int own = 0, count = 0;
   for (int r = max(0, row - 1); r <= min(rows - 1, row + 1); ++r)
     for (int c = max(0, col - 1); c <= min(cols - 1, col + 1); ++c) {
@@ -57,13 +57,22 @@ __kernel void integrate_voxel(__global float* vox, __global const int* slots, __
       if (isinf(range)) continue;
       ++count;
       measured = fmin(measured, range);
+      farthest = fmax(farthest, range);
       const float dx = point[at * 3] - cx, dy = point[at * 3 + 1] - cy, dz = point[at * 3 + 2] - cz;
       if (dx * dx + dy * dy + dz * dz < best2) { best2 = dx * dx + dy * dy + dz * dz; own = at; }
     }
-  if (count < 5) return;
+  if (count < (p[16] > 0.5f ? 1 : 5)) return;  // 비우기만 (라이다): 줄 사이 빈 칸도 이웃 줄의 가장 가까운 측정까지는 비었다
   const float sigma = noise * measured * measured;
+  if (p[17] > 0.0f && p[16] < 0.5f && count == 9) {  // 다시 본 화각: 이웃 9 개 표면 모두보다 확실히 뒤 (p[17] 안) — 갇힌 옛 표면을 지운다 (cpu 와 같다)
+    const float behind = distance - farthest;
+    if (behind > trunc + 3.0f * sigma && behind <= p[17]) {
+      for (int j = 0; j < VF; ++j) v[j] = 0.0f;
+      return;
+    }
+  }
   const float gap = measured - distance;
   if (gap < -trunc) return;
+  if (p[16] > 0.5f && gap <= trunc + 3.0f * sigma) return;  // 비우기만 하는 장 (p[16] = clear_only)
   const float weight = v[1];
   float observation = trunc;
   float euclid = INFINITY;
@@ -207,7 +216,7 @@ class OpenClBackend final : public TsdfBackend {
     flat.reserve(blocks.size() * 3);
     for (const auto& b : blocks) flat.insert(flat.end(), b.begin(), b.end());
     std::vector<float> params(frame.camera_from_map, frame.camera_from_map + 12);
-    params.insert(params.end(), {frame.u0, frame.v0, frame.step, frame.voxel_size});
+    params.insert(params.end(), {frame.u0, frame.v0, frame.step, frame.voxel_size, frame.clear_only ? 1.0F : 0.0F, frame.occluded_clear});
     Buffer list(context_, slots), indices(context_, flat), nearest(context_, frame.nearest), point(context_, frame.point),
         color(context_, frame.color), p(context_, params);
     set(integrate_, 0, voxels_), set(integrate_, 1, list.mem), set(integrate_, 2, indices.mem), set(integrate_, 3, nearest.mem),

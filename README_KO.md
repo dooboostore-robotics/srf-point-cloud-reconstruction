@@ -6,7 +6,7 @@
 
 ![이 라이브러리가 publish한 것을 그리는 object-detector(srf-examples recycling-ws): 로봇의 포인트 클라우드로 다시 만든 TSDF 표면, 로봇 모델, lidar 점, 바닥 위 물체를 둘러싼 3D 상자](docs/images/object-detector-tsdf-objects.png)
 
-*이 라이브러리 위에 만든 [srf-examples](https://github.com/dooboostore-robotics/srf-examples)(recycling-ws)의 object-detector 앱. 회색 복셀은 로봇의 RealSense 클라우드로 다시 만든 TSDF 표면(`point_cloud_reconstruction/surface`), 노란 상자는 바닥 위 물체(`point_cloud_reconstruction/objects`), 빨간 점은 지도에 맞춘 lidar입니다. 상태 표시줄은 node의 `stats()`입니다: `mps: Apple M1 Max`에서 도는 TSDF, 블록, 표면 칸, 물체, 쌓은 클라우드 수.*
+*이 라이브러리 위에 만든 [srf-examples](https://github.com/dooboostore-robotics/srf-examples)(recycling-ws)의 object-detector 앱. 회색 복셀은 로봇의 RealSense 클라우드로 다시 만든 TSDF 표면(`map_surface`), 노란 상자는 바닥 위 물체(`point_cloud_reconstruction/objects`), 빨간 점은 지도에 맞춘 lidar입니다. 상태 표시줄은 node의 `stats()`입니다: `mps: Apple M1 Max`에서 도는 TSDF, 블록, 표면 칸, 물체, 쌓은 클라우드 수.*
 
 [srf 패밀리](https://github.com/dooboostore-robotics/srf#the-srf-family)의 일부입니다: 정적 라이브러리 하나 `srf_point_cloud_reconstruction`(CMake target `srf_point_cloud_reconstruction::srf_point_cloud_reconstruction`)이며 [srf-engine](https://github.com/dooboostore-robotics/srf-engine)과 [srf-tf](https://github.com/dooboostore-robotics/srf-tf) 위에 만들어졌습니다. srf에서 nvblox(depth로 TSDF + 장애물)의 자리를 채웁니다.
 
@@ -27,7 +27,8 @@
 | 입력 | `map` | `nav_msgs/OccupancyGrid` (latched, 없어도 됨) | 막힌 칸(벽, 아는 장애물, 5 cm 넓혀서) 위의 물체는 뺀다 — 지도에 없는 것만 물체다 |
 | 입력 | `robot_description` | URDF (latched, 없어도 됨) | 로봇 자기 몸을 매 클라우드에서 뺀다(아래) |
 | 출력 | `point_cloud_reconstruction/objects` | `srf_msgs/MapMarkers` | 바닥 위 물체마다 마커 하나 |
-| 출력 | `point_cloud_reconstruction/surface` | `sensor_msgs/PointCloud2` | `map` 좌표의 TSDF 표면, 표면 칸마다 점 하나(그 칸에 떨어진 측정점의 평균 자리와 색) |
+| 출력 | `map_surface` | `sensor_msgs/PointCloud2` | `map` 좌표의 TSDF 표면, 표면 칸마다 점 하나(그 칸에 떨어진 측정점의 평균 자리와 색) |
+| 출력 | `points` | `sensor_msgs/PointCloud2` | 자기 몸을 뺀 이번 장(센서 좌표, 그 장의 시각). 위치 추정([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer))의 입력 |
 
 물체 마커: `name` `object_<n>`(메시지 하나 안에서만 고유), `kind` `"object"`, `frame_id` `map`, `owner` node 이름, `properties` `points`(표면 칸 수), `persistent` false. `pose.position`은 상자 가운데(z는 높이 중간)이고 축은 길이 순서입니다 — **local x = 장축**(길이 / 폭 / 높이 중 가장 긴 쪽: 세워진 캔은 장축이 위아래), local y = 가운데 축, **local z = 짧은 축**. `scale`도 같은 순서의 길이(x ≥ y ≥ z, m)이므로 장축 방향은 `rotate(pose.orientation, (1, 0, 0))`, 그 길이는 `scale.x`입니다. 클라우드를 쌓을 때마다 전체를 다시 publish합니다.
 
@@ -38,7 +39,7 @@
 | 파라미터 | 기본값 | |
 |---|---|---|
 | `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | 입력 (읽기 전용) |
-| `objects_topic` · `surface_topic` | `point_cloud_reconstruction/objects` · `point_cloud_reconstruction/surface` | 출력 (읽기 전용) |
+| `objects_topic` · `surface_topic` · `points_topic` | `point_cloud_reconstruction/objects` · `map_surface` · `points` | 출력 (읽기 전용) |
 | `map_frame` | `map` | TSDF, 표면, 마커의 frame (읽기 전용) |
 | `package_path` | `""` | `package://` 메시를 찾는 폴더 (읽기 전용) |
 | `self_filter_padding` | 0.02 m | 몸 모양을 이만큼 부풀린다(0 = 자기 몸 거르기 끔) |

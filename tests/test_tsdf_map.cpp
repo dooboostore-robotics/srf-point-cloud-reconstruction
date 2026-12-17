@@ -1,6 +1,7 @@
 // TsdfMap: a box in front of a wall becomes surface, and disappears once the camera sees the wall through where it was
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,15 @@
 #include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 
 namespace {
+
+SRF_TEST(loaded_surface_fills_only_the_cells_not_seen_now) {
+  using srf_point_cloud_reconstruction::TsdfSurface;
+  TsdfSurface live{{{0.011F, 0.0F, 0.0F}}, {{1, 1, 1}}};
+  const TsdfSurface base{{{0.019F, 0.005F, 0.0F}, {0.5F, 0.0F, 0.0F}}, {{9, 9, 9}, {7, 7, 7}}};  // first: same 1 cm cell as the live point
+  srf_point_cloud_reconstruction::append_uncovered(live, base, 0.01);
+  CHECK(live.positions.size() == 2 && live.colors.size() == 2);
+  CHECK((live.colors[0] == std::array<std::uint8_t, 3>{1, 1, 1}) && (live.colors[1] == std::array<std::uint8_t, 3>{7, 7, 7}));
+}
 
 // Camera at the origin looking along +z (map = camera frame). Wall at z = 1 m; with the box, a 0.2 m square at z = 0.7 m hides its middle
 std::vector<std::array<float, 3>> scene(bool box) {
@@ -38,6 +48,115 @@ SRF_TEST(tsdf_map_forgets_a_removed_object) {
   for (int i = 5; i < 20; ++i) map.integrate(scene(false), {}, camera, i * 0.2);
   CHECK_EQ(std::size_t{0}, near_points(map.surface()));  // seen through: gone
   CHECK(map.surface().positions.size() > 1000);          // the wall stays
+}
+
+SRF_TEST(tsdf_map_far_measurements_only_clear) {  // the wall (1 m) is past max_range: it clears the moved box only when clear_range reaches it
+  for (const double clear_range : {0.0, 2.0}) {
+    srf_point_cloud_reconstruction::TsdfOptions options;
+    options.device = "cpu";
+    options.max_range = 0.85;
+    options.clear_range = clear_range;
+    srf_point_cloud_reconstruction::TsdfMap map(options);
+    const srf_engine::msgs::Transform camera;
+    for (int i = 0; i < 5; ++i) map.integrate(scene(true), {}, camera, i * 0.2);
+    CHECK(near_points(map.surface()) > 100);
+    for (int i = 5; i < 20; ++i) map.integrate(scene(false), {}, camera, i * 0.2);
+    const auto surface = map.surface();
+    if (clear_range > 0.0) CHECK_EQ(std::size_t{0}, surface.positions.size());  // box cleared, and the far wall never becomes surface
+    else CHECK(near_points(surface) > 100);                                      // off: the far wall is ignored, the box stays
+  }
+}
+
+SRF_TEST(tsdf_map_clear_only_frames_clear_but_never_build) {  // a colourless sensor (lidar) seeing through the moved box clears it, seeing the box keeps it
+  srf_point_cloud_reconstruction::TsdfOptions options;
+  options.device = "cpu";
+  srf_point_cloud_reconstruction::TsdfMap map(options);
+  const srf_engine::msgs::Transform camera;
+  for (int i = 0; i < 5; ++i) map.integrate(scene(true), {}, camera, i * 0.2);
+  const auto before = map.surface();
+  for (int i = 5; i < 15; ++i) map.integrate(scene(true), {}, camera, i * 0.2, true);
+  CHECK(near_points(map.surface()) >= near_points(before) * 9 / 10);  // still there: clear-only frames do not touch the surface they hit
+  srf_point_cloud_reconstruction::TsdfMap empty(options);
+  for (int i = 0; i < 5; ++i) empty.integrate(scene(false), {}, camera, i * 0.2, true);
+  CHECK_EQ(std::size_t{0}, empty.surface().positions.size());  // and never build anything
+  for (int i = 15; i < 30; ++i) map.integrate(scene(false), {}, camera, i * 0.2, true);
+  CHECK_EQ(std::size_t{0}, near_points(map.surface()));  // seen through: gone
+}
+
+static void clear_360_ball(const char* DEVICE) {  // 카메라가 쌓은 공을 치운 뒤 등진 채 라이다 (아무것도 안 맞음) 로만 지운다
+  srf_point_cloud_reconstruction::TsdfOptions options;
+  options.device = DEVICE, options.voxel_size = 0.05, options.truncation = 0.15, options.max_range = 3.0, options.clear_range = 10.0;
+  srf_point_cloud_reconstruction::TsdfMap map(options);
+  srf_engine::msgs::Transform camera;  // 광학 (z 앞) 이 map +x 를 본다
+  camera.rotation = {0.5, -0.5, 0.5, -0.5};  // x, y, z, w
+  std::vector<std::array<float, 3>> ball;  // 광학 좌표의 공 (가운데 z 2.5 m, 반지름 0.7) 앞면
+  for (double u = -0.5; u <= 0.5; u += 0.004)
+    for (double v = -0.5; v <= 0.5; v += 0.004) {
+      const double n = std::sqrt(u * u + v * v + 1.0), dx = u / n, dy = v / n, dz = 1.0 / n;
+      const double b = dz * 2.5, disc = b * b - (2.5 * 2.5 - 0.7 * 0.7);
+      if (disc < 0) continue;
+      const double t = b - std::sqrt(disc);
+      ball.push_back({static_cast<float>(dx * t), static_cast<float>(dy * t), static_cast<float>(dz * t)});
+    }
+  for (int i = 0; i < 10; ++i) map.integrate(ball, {}, camera, i * 0.2);
+  const auto near_ball = [&] {
+    std::size_t n = 0;
+    for (const auto& p : map.surface().positions) n += std::hypot(p[0] - 2.5F, p[1], p[2]) < 0.8F;
+    return n;
+  };
+  const std::size_t built = near_ball();
+  CHECK(built > 100);
+  std::vector<std::array<float, 3>> nothing;
+  srf_point_cloud_reconstruction::add_lidar_misses(nothing, 5.0, -15.0, 15.0);
+  for (int i = 0; i < 30; ++i) map.clear_360(nothing, srf_engine::msgs::Transform{}, 2.0 + i * 0.2);
+  const std::size_t left = near_ball();
+  std::printf("  %s: ball built %zu → left %zu\n", map.backend_name().c_str(), built, left);
+  CHECK(left * 10 <= built);
+}
+// 공을 옆으로 0.4 m 옮겨 다시 보면: 새 공 속에 갇힌 옛 표면은 occluded_clear 일 때만 지워진다. 공 뒤 1.5 m 넘는 벽은 남는다
+static void moved_ball(const char* device, double occluded_clear, bool expect_cleared) {
+  srf_point_cloud_reconstruction::TsdfOptions options;
+  options.device = device, options.voxel_size = 0.05, options.truncation = 0.15, options.max_range = 6.0, options.occluded_clear = occluded_clear;
+  srf_point_cloud_reconstruction::TsdfMap map(options);
+  const srf_engine::msgs::Transform camera;  // 광학 = map (z 앞)
+  const auto view = [](double cx) {  // 공 (가운데 (cx, 0, 2.5), 반지름 0.7) + 그 뒤 z 4.5 의 벽
+    std::vector<std::array<float, 3>> out;
+    for (double u = -0.6; u <= 0.6; u += 0.004)
+      for (double v = -0.4; v <= 0.4; v += 0.004) {
+        const double n = std::sqrt(u * u + v * v + 1.0), dx = u / n, dy = v / n, dz = 1.0 / n;
+        const double b = dx * cx + dz * 2.5, disc = b * b - (cx * cx + 2.5 * 2.5 - 0.7 * 0.7);
+        const double t = disc >= 0 ? b - std::sqrt(disc) : 4.5 / dz;
+        out.push_back({static_cast<float>(dx * t), static_cast<float>(dy * t), static_cast<float>(dz * t)});
+      }
+    return out;
+  };
+  for (int i = 0; i < 10; ++i) map.integrate(view(0.0), {}, camera, i * 0.2);
+  for (int i = 10; i < 25; ++i) map.integrate(view(0.4), {}, camera, i * 0.2);
+  std::size_t trapped = 0, wall = 0;  // 새 공 속 (겉에서 truncation + 3σ 넘게, 0.25 m 안쪽) 의 표면 점 · 벽 점
+  for (const auto& p : map.surface().positions) {
+    trapped += std::hypot(p[0] - 0.4F, p[1], p[2] - 2.5F) < 0.45F;
+    wall += p[2] > 4.3F;
+  }
+  std::printf("  %s occluded_clear %.1f: trapped %zu · wall %zu\n", map.backend_name().c_str(), occluded_clear, trapped, wall);
+  CHECK(expect_cleared ? trapped == 0 : trapped > 10);
+  CHECK(wall > 1000);
+}
+SRF_TEST(tsdf_map_moved_ball_keeps_old_surface_inside_by_default) { moved_ball("cpu", 0.0, false); }
+SRF_TEST(tsdf_map_occluded_clear_removes_old_surface_inside_the_moved_ball) { moved_ball("cpu", 1.5, true); }
+SRF_TEST(tsdf_map_occluded_clear_on_the_device) { moved_ball("auto", 1.5, true); }
+
+SRF_TEST(tsdf_map_clear_360_removes_a_moved_ball_seen_only_by_the_lidar) { clear_360_ball("cpu"); }
+SRF_TEST(tsdf_map_clear_360_removes_a_moved_ball_seen_only_by_the_lidar_on_the_device) { clear_360_ball("auto"); }  // 장치 없으면 cpu
+
+SRF_TEST(lidar_misses_fill_only_the_empty_directions) {
+  std::vector<std::array<float, 3>> points = {{2.0F, 0.0F, 0.0F}};  // 한 점: 앞 (0°), 줄 0° 에 맞았다
+  srf_point_cloud_reconstruction::add_lidar_misses(points, 5.0, -2.0, 2.0);  // 줄 -2 · 0 · 2° × 360 칸 = 1080, 맞은 칸 (앞과 그 양옆) 3 개 빼고
+  CHECK_EQ(std::size_t{1 + 1080 - 3}, points.size());
+  for (std::size_t i = 1; i < points.size(); ++i) {
+    const auto& p = points[i];
+    CHECK(std::abs(std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) - 5.0F) < 1e-3F);
+    CHECK(!(p[0] > 4.9F && std::abs(p[1]) < 0.05F && std::abs(p[2]) < 0.05F));  // 맞은 방향엔 가짜 점이 없다
+  }
 }
 
 SRF_TEST(tsdf_map_mesh_is_the_wall_facing_the_camera) {  // surface nets: triangles on the wall at z = 1, facing the camera (-z)

@@ -27,7 +27,9 @@ struct TsdfOptions {
   double voxel_size = 0.01;      // m
   double truncation = 0.04;      // m — 표면 앞뒤로 이만큼까지 거리를 쌓는다
   double max_weight = 20.0;      // 가중치 상한 (작을수록 바뀐 세계를 빨리 따라간다)
-  double max_range = 3.0;        // m — 카메라에서 이보다 먼 점은 버린다 (먼 depth 는 잡음이 크다)
+  double max_range = 3.0;        // m — 카메라에서 이보다 먼 점은 표면으로 쌓지 않는다 (먼 depth 는 잡음이 크다)
+  double clear_range = 0.0;
+  double occluded_clear = 0.0;  // > 0: 다시 본 화각에서 이번 표면보다 이만큼 안쪽 뒤의 칸은 지우고 새로 쌓는다 (옮긴 물체 속의 옛 표면). 0 = 안 한다      // m — 이 거리까지의 먼 점은 비우는 데만 쓴다 (그 앞을 지나간 광선: 옮겨진 물체의 자국을 지운다). max_range 이하 = 끔
   double decay_half_life = 0.0;  // s — 가중치가 반이 되는 시간 (0 = 시간으로는 잊지 않는다)
   double depth_noise = 0.005;    // m — 1 m 에서 depth 잡음 σ (거리² 로 커진다. D435 ≈ 5 mm). 판정 문턱을 이만큼 넓힌다
   std::string device = "auto";   // auto | cuda | gpu | mps | cpu
@@ -53,6 +55,8 @@ void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda = 0.5, double mu 
 // 표면 칸 점도 같은 식으로 (이웃 = 둘레 26 칸에 든 점) — 바닥 높이 · 기울기 추정과 물체 상자 (바닥에서 솟은 높이) 가 다듬은 표면으로 나온다.
 //   메시는 정육면체 8 칸이 다 있어야 꼭짓점이 생겨 구멍이 많다 — 계산은 칸 점 전부로
 void smooth_surface(TsdfSurface& surface, double voxel_size, int iterations, double lambda = 0.5, double mu = -0.53);
+// 불러온 표면 (base — 저장했던 3D 지도) 을 지금 쌓은 표면 (live) 뒤에 붙인다. live 점이 있는 칸 (voxel_size) 의 base 점은 뺀다 (새로 본 것이 이긴다)
+void append_uncovered(TsdfSurface& live, const TsdfSurface& base, double voxel_size);
 
 namespace tsdf {
 class TsdfBackend;
@@ -66,8 +70,11 @@ class TsdfMap {
   TsdfMap& operator=(const TsdfMap&) = delete;
 
   // points: 카메라 광학 프레임의 점 (z 앞), colors: 같은 순서 (비면 회색). map_from_camera: 그 장을 찍은 카메라 자세. stamp: 찍은 시각 (s)
+  // 360° 클라우드 (3D 라이다, x 앞 · y 왼쪽 · z 위) 로 비우기만: 정육면체 여섯 면 (90° 씩) 을 각각 카메라처럼 (clear_only) 넣는다
+  void clear_360(const std::vector<std::array<float, 3>>& points, const srf_engine::msgs::Transform& map_from_sensor, double stamp);
+  // clear_only: 비우기만 (색 없는 센서 — 3D 라이다를 면마다 나눠 넣는다): 측정 앞의 확실히 빈 칸만 고치고 새 칸 · 표면은 만들지 않는다
   void integrate(const std::vector<std::array<float, 3>>& points, const std::vector<std::array<std::uint8_t, 3>>& colors,
-                 const srf_engine::msgs::Transform& map_from_camera, double stamp);
+                 const srf_engine::msgs::Transform& map_from_camera, double stamp, bool clear_only = false);
   // 표면 칸: 가중치 min_weight 이상, 거리가 칸 크기 3/4 보다 0 에 가깝고, 모습이 남은 칸
   [[nodiscard]] TsdfSurface surface(double min_weight = 2.0) const;
   // 표면 메시: 꼭짓점 = 거리 부호가 바뀌는 칸 정육면체 (이웃 칸 8 개 중심) 마다 하나 — 0 을 지나는 모서리 자리의 평균.
@@ -89,5 +96,10 @@ class TsdfMap {
   int capacity_ = 0;
   double last_stamp_ = -1.0;
 };
+
+// 360° 라이다가 아무것도 안 맞은 방향 (거리 안에 아무것도 없다) 에 range 거리의 가짜 점을 더한다 — 비우기만 하는 장 (clear_only) 에 쓴다.
+//   points: 라이다 프레임 (x 앞 · y 왼쪽 · z 위). 위아래 min_deg ~ max_deg 를 2° 줄 × 1° 칸으로 보고, 맞은 점이 없는 칸마다 하나.
+//   shortcut: 2° × 1° 격자는 시뮬레이터 16 줄 라이다 몫이다 — 다른 라이다면 줄 간격을 파라미터로. 검은 · 투명한 면도 '없음' 으로 지운다
+void add_lidar_misses(std::vector<std::array<float, 3>>& points, double range, double min_deg, double max_deg, double ring_deg = 2.0);
 
 }  // namespace srf_point_cloud_reconstruction

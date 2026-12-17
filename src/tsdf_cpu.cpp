@@ -23,7 +23,7 @@ void update_voxel(float* v, float cx, float cy, float cz, const TsdfFrame& f) {
   if (col < 0 || row < 0 || col >= f.cols || row >= f.rows) return;  // 시야 밖
   // 그 방향 둘레 3x3 (격자가 depth 픽셀 간격과 비슷해 빈 칸이 생긴다): 가장 가까운 측정 거리, 그리고 이 칸 중심에 가장 가까운 측정점
   const float distance = std::sqrt(qx * qx + qy * qy + qz * qz);
-  float measured = std::numeric_limits<float>::infinity(), best2 = std::numeric_limits<float>::infinity();
+  float measured = std::numeric_limits<float>::infinity(), best2 = std::numeric_limits<float>::infinity(), farthest = 0.0F;
   std::size_t own = 0;
   int count = 0;
   for (int r = std::max(0, row - 1); r <= std::min(f.rows - 1, row + 1); ++r)
@@ -33,17 +33,28 @@ void update_voxel(float* v, float cx, float cy, float cz, const TsdfFrame& f) {
       if (!std::isfinite(range)) continue;
       ++count;
       measured = std::min(measured, range);
+      farthest = std::max(farthest, range);
       const float dx = f.point[at * 3] - cx, dy = f.point[at * 3 + 1] - cy, dz = f.point[at * 3 + 2] - cz;
       if (dx * dx + dy * dy + dz * dz < best2) best2 = dx * dx + dy * dy + dz * dz, own = at;
     }
   // 그 방향에 측정이 없다 (depth 0 · 그리퍼 마스크 · 시야 밖): 모른다. 3x3 중 5 칸 넘게 비면 구멍 (빈 칸 하나는 격자 틈이라 채운다) —
   //   구멍 가장자리에서 옆 측정이 구멍 안 칸까지 번지지 않게
-  if (count < 5) return;
+  if (count < (f.clear_only ? 1 : 5)) return;  // 비우기만 (라이다): 줄 사이 빈 칸도 이웃 줄의 가장 가까운 측정까지는 비었다
   // depth 잡음 σ = depth_noise × 거리² (D435 스테레오: 1 m 5 mm · 2 m 2 cm). 판정 문턱을 이만큼 넓힌다 — 고정 2 cm 였을 때
   //   1 ~ 2 m 의 멀쩡한 바닥이 잡음만으로 "꿰뚫음" 판정을 받아 조금씩 지워졌다
   const float noise = f.depth_noise * measured * measured;
+  // 다시 본 화각: 이웃 측정 9 개 모두의 표면보다 확실히 뒤 (occluded_clear 안) 인 칸은 지우고 새로 쌓는다 — 옮긴 물체 속에 갇힌 옛 표면.
+  //   9 개 모두를 보는 까닭: 물체 테두리 옆 칸 (뒤 배경) 은 이웃 일부만 앞 표면이라 지우지 않는다
+  if (f.occluded_clear > 0.0F && !f.clear_only && count == 9) {
+    const float behind = distance - farthest;
+    if (behind > f.truncation + 3.0F * noise && behind <= f.occluded_clear) {
+      std::memset(v, 0, sizeof(float) * kVoxelFloats);
+      return;
+    }
+  }
   const float gap = measured - distance;  // 이 방향 가장 가까운 측정 표면이 칸보다 이만큼 너머 (+) · 앞 (−)
   if (gap < -f.truncation) return;        // 표면 뒤 (가려졌다): 모른다
+  if (f.clear_only && gap <= f.truncation + 3.0F * noise) return;  // 비우기만 하는 장: 표면 근처는 색 있는 장 (카메라) 몫
   float& weight = v[1];
   float observation = f.truncation;  // 확실히 앞 (비었다)
   float euclid = std::numeric_limits<float>::infinity();

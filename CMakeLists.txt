@@ -43,7 +43,6 @@ option(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS "Build srf_point_cloud_reconst
 # 3D reconstruction from point clouds (nvblox-like): TSDF map (cpu, or GPU through OpenCL), objects on the floor as boxes,
 # and the point_cloud_reconstruction node (point cloud + TF + map in, 3D object markers and the surface out).
 add_library(srf_point_cloud_reconstruction STATIC
-  src/cloud_io.cpp
   src/tsdf_map.cpp
   src/surface_mesher.cpp
   src/tsdf_cpu.cpp
@@ -74,7 +73,6 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
   get_target_property(SRF_ENGINE_SOURCE_DIR srf_engine SOURCE_DIR)  # the engine's test framework (srf-engine/tests)
   enable_testing()
   add_executable(srf_point_cloud_reconstruction_tests
-    tests/test_cloud_io.cpp
     tests/test_tsdf_map.cpp
     tests/test_object_boxes.cpp
     tests/test_robot_body.cpp

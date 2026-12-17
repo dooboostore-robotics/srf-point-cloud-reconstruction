@@ -6,7 +6,7 @@ English · [한국어](README_KO.md)
 
 ![object-detector (srf-examples recycling-ws) drawing what this library publishes: the TSDF surface rebuilt from the robot's point cloud, the robot model, lidar dots and 3D boxes around objects on the floor](docs/images/object-detector-tsdf-objects.png)
 
-*The object-detector app of [srf-examples](https://github.com/dooboostore-robotics/srf-examples) (recycling-ws) on top of this library. Gray voxels are the TSDF surface (`point_cloud_reconstruction/surface`) rebuilt from the robot's RealSense cloud, yellow boxes are the objects on the floor (`point_cloud_reconstruction/objects`), red dots are the lidar against the map. The status bar shows the node's `stats()`: TSDF on `mps: Apple M1 Max`, blocks, surface voxels, objects and integrated clouds.*
+*The object-detector app of [srf-examples](https://github.com/dooboostore-robotics/srf-examples) (recycling-ws) on top of this library. Gray voxels are the TSDF surface (`map_surface`) rebuilt from the robot's RealSense cloud, yellow boxes are the objects on the floor (`point_cloud_reconstruction/objects`), red dots are the lidar against the map. The status bar shows the node's `stats()`: TSDF on `mps: Apple M1 Max`, blocks, surface voxels, objects and integrated clouds.*
 
 Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-family): one static library, `srf_point_cloud_reconstruction` (CMake target `srf_point_cloud_reconstruction::srf_point_cloud_reconstruction`), built on [srf-engine](https://github.com/dooboostore-robotics/srf-engine) and [srf-tf](https://github.com/dooboostore-robotics/srf-tf). Fills the place of nvblox (TSDF + obstacles from depth) for srf.
 
@@ -27,7 +27,8 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 | in | `map` | `nav_msgs/OccupancyGrid` (latched, optional) | objects on occupied cells (walls, known obstacles, grown by 5 cm) are skipped — only what the map does not have is an object |
 | in | `robot_description` | URDF (latched, optional) | the robot's own body is removed from every cloud (below) |
 | out | `point_cloud_reconstruction/objects` | `srf_msgs/MapMarkers` | one marker per object on the floor |
-| out | `point_cloud_reconstruction/surface` | `sensor_msgs/PointCloud2` | TSDF surface in `map`, one point per surface voxel (mean position and color of the points that fell in it) |
+| out | `map_surface` | `sensor_msgs/PointCloud2` | TSDF surface in `map`, one point per surface voxel (mean position and color of the points that fell in it) |
+| out | `points` | `sensor_msgs/PointCloud2` | this frame with the robot's own body removed (sensor frame, the frame's stamp); the input of pose estimation ([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer)) |
 
 Each object marker: `name` `object_<n>` (unique within one message), `kind` `"object"`, `frame_id` `map`, `owner` the node name, `properties` `points` (surface voxels), `persistent` false. `pose.position` is the box center (z at mid height) and the axes are ordered by length — **local x = long axis** (the longest of length / width / height: a standing can's long axis is vertical), local y = middle axis, **local z = short axis**. `scale` holds the lengths in the same order (x ≥ y ≥ z, meters), so the long axis direction is `rotate(pose.orientation, (1, 0, 0))` and its length `scale.x`. The whole set is published again after every integrated cloud.
 
@@ -38,7 +39,7 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 | Parameter | Default | |
 |---|---|---|
 | `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | inputs (read-only) |
-| `objects_topic` · `surface_topic` | `point_cloud_reconstruction/objects` · `point_cloud_reconstruction/surface` | outputs (read-only) |
+| `objects_topic` · `surface_topic` · `points_topic` | `point_cloud_reconstruction/objects` · `map_surface` · `points` | outputs (read-only) |
 | `map_frame` | `map` | frame of the TSDF, the surface and the markers (read-only) |
 | `package_path` | `""` | folder where `package://` meshes are found (read-only) |
 | `self_filter_padding` | 0.02 m | body shapes are grown by this (0 = self filter off) |
