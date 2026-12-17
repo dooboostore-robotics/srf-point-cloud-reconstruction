@@ -1,6 +1,7 @@
 #include "srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <utility>
 #include <vector>
@@ -210,7 +211,12 @@ void PointCloudReconstructionNode::integrate_loop() {
       logger().info("PointCloudReconstructionNode: TSDF %s · voxel %.3f m · truncation %.3f m", map->backend_name().c_str(), options.voxel_size,
                     options.truncation);
     }
+    using Clock = std::chrono::steady_clock;
+    const auto ms_since = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+    auto t0 = Clock::now();
     map->integrate(points, colors, map_from_camera, cloud.header.stamp);
+    const double integrate_ms = ms_since(t0);
+    t0 = Clock::now();
 
     auto surface = map->surface();  // 다듬은 표면 하나로 바닥 · 물체 · surface 토픽 · 메시를 낸다
     smooth_surface(surface, options.voxel_size, static_cast<int>(smooth_.value()), smooth_lambda_.value(), smooth_mu_.value());
@@ -219,6 +225,8 @@ void PointCloudReconstructionNode::integrate_loop() {
       std::lock_guard<std::mutex> lock(mutex_);
       mask = map_mask_;
     }
+    const double surface_ms = ms_since(t0);
+    t0 = Clock::now();
     FloorInfo floor;
     const ObjectBoxOptions box_options;
     const auto boxes = find_object_boxes(surface.positions, box_options, mask.get(), &floor);  // 바닥 위 물체: 다시 만든 표면 전체에서 (지도에서 막힌 곳 제외)
@@ -254,10 +262,14 @@ void PointCloudReconstructionNode::integrate_loop() {
       floor_cells.markers.push_back(std::move(m));
     }
     floor_publisher_.publish(std::move(floor_cells));
-    std::size_t triangles = 0;
+    const double boxes_ms = ms_since(t0);
+    t0 = Clock::now();
+    std::optional<std::size_t> triangles;  // 이번 장에 메시를 냈으면 그 삼각형 수
     {
       std::lock_guard<std::mutex> lock(listener_mutex_);
-      if (mesh_listener_) {
+      // 메시는 보여 주기만 한다 — 장마다 만들면 한 장 시간의 3/4 (지도 2000 블록에 390 ms) 이 들어 새 물체를 늦게 냈다 (2026-12-17) → 1 s 에 한 번
+      if (mesh_listener_ && cloud.header.stamp - mesh_at_ >= 1.0) {
+        mesh_at_ = cloud.header.stamp;
         auto built = map->mesh(*make_surface_mesher(mesher_.value()));
         smooth_mesh(built, static_cast<int>(smooth_.value()), smooth_lambda_.value(), smooth_mu_.value());
         auto mesh = std::make_shared<const TsdfMesh>(std::move(built));
@@ -265,13 +277,23 @@ void PointCloudReconstructionNode::integrate_loop() {
         mesh_listener_(std::move(mesh));
       }
     }
+    // 진단: 한 장에 드는 시간 (지도가 커지면 느려져 새 물체를 늦게 본다) — 50 장마다 평균
+    static double sum[4] = {0, 0, 0, 0};
+    static int timed = 0;
+    const double took[4] = {integrate_ms, surface_ms, boxes_ms, ms_since(t0)};
+    for (int i = 0; i < 4; ++i) sum[i] += took[i];
+    if (++timed == 50) {
+      logger().info("PointCloudReconstructionNode: 한 장 평균 %.0f ms — 쌓기 %.0f · 표면 %.0f · 물체 %.0f · 메시 %.0f (블록 %zu)", (sum[0] + sum[1] + sum[2] + sum[3]) / timed,
+                    sum[0] / timed, sum[1] / timed, sum[2] / timed, sum[3] / timed, map->blocks());
+      timed = 0, sum[0] = sum[1] = sum[2] = sum[3] = 0;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     stats_.device = map->backend_name();
     stats_.blocks = map->blocks();
     stats_.surface = surface.positions.size();
     stats_.objects = boxes.size();
     stats_.body_points = body_points;
-    stats_.mesh_triangles = triangles;
+    if (triangles) stats_.mesh_triangles = *triangles;
     stats_.floor_cells = floor.cells.size();
     stats_.floor_highest = floor.highest;
     stats_.floor_lowest = floor.lowest;

@@ -116,6 +116,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   std::condition_variable cv_;
   std::mutex listener_mutex_;  // mesh_listener_ (부르는 동안도 잡는다)
   MeshListener mesh_listener_;
+  double mesh_at_ = -1e9;  // 마지막으로 메시를 낸 클라우드 시각 (worker_ 만)
   std::thread worker_;  // TSDF 쌓기 (장마다 수십만 칸 — executor 를 막지 않게)
 
   // 마지막: 먼저 소멸해 콜백이 위의 것을 건드리지 못하게
