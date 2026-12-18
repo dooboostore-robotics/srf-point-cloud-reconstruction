@@ -47,7 +47,6 @@ add_library(srf_point_cloud_reconstruction STATIC
   src/surface_mesher.cpp
   src/tsdf_cpu.cpp
   src/object_boxes.cpp
-  src/robot_body.cpp
   src/floor_fit.cpp
   src/nodes/point_cloud_reconstruction_node.cpp
 )
@@ -75,7 +74,6 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
   add_executable(srf_point_cloud_reconstruction_tests
     tests/test_tsdf_map.cpp
     tests/test_object_boxes.cpp
-    tests/test_robot_body.cpp
     tests/test_floor_fit.cpp
     tests/test_node_parameters.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
