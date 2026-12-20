@@ -2,7 +2,7 @@ English · [한국어](README_KO.md)
 
 # srf-point-cloud-reconstruction — 3D reconstruction from point clouds
 
-> **Summary**: 3D reconstruction for srf robots, in the spirit of nvblox. The **point_cloud_reconstruction** node builds a **TSDF** map from a camera's point cloud and TF (on the cpu, or on the GPU through OpenCL), removes the robot's own body from every cloud using its URDF, and publishes the rebuilt surface and the **objects on the floor as 3D markers** (`MapMarkers`). It draws nothing and knows nothing about meshes, viewers or simulators — the application that uses it does the drawing.
+> **Summary**: 3D reconstruction for srf robots, in the spirit of nvblox. The **point_cloud_reconstruction** node builds a **TSDF** map from a camera's point cloud and TF (on the cpu, or on the GPU through OpenCL), removes the robot's own body from every cloud using its URDF, and publishes the rebuilt surface and the **objects on the floor as 3D markers** (`MapMarkers`). It draws nothing and knows nothing about viewers or simulators — the application that uses it does the drawing; it builds a mesh only for an in-process listener (`set_mesh_listener`).
 
 ![object-detector (srf-examples recycling-ws) drawing what this library publishes: the TSDF surface rebuilt from the robot's point cloud, the robot model, lidar dots and 3D boxes around objects on the floor](docs/images/object-detector-tsdf-objects.png)
 
@@ -68,7 +68,9 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 
 Topic, frame and path parameters are read-only (ROS 2 `read_only`): `<node>/set_parameters` rejects them, they are fixed when the node starts. Every other parameter takes effect as soon as it is set.
 
-Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`, `clear_range_m`, `occluded_clear_m`) rebuilds the map from scratch. Integration runs on the node's own worker thread, so the executor is never blocked; when it falls behind, the newest cloud wins. `stats()` returns the device in use (e.g. `"mps: Apple M1 Max"`), TSDF blocks, surface voxels, objects, integrated clouds, body shapes and the body points dropped from the last cloud.
+**Mesh listener.** `set_mesh_listener(MeshListener)` takes an in-process callback, not a topic (there is no mesh message type yet). It gets the TSDF surface mesh (vertex positions, normals, camera colors, triangles: `TsdfMesh`) after every integrated cloud, built with the `mesher` method on the smoothed surface. Nothing is meshed while no listener is set; `set_mesh_listener(nullptr)` removes it.
+
+Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`, `clear_range_m`, `occluded_clear_m`) rebuilds the map from scratch. Integration runs on the node's own worker thread, so the executor is never blocked; when it falls behind, the newest cloud wins. `stats()` returns the device in use (e.g. `"mps: Apple M1 Max"`), TSDF blocks, surface voxels, objects, integrated clouds, body shapes, the body points dropped from the last cloud, mesh triangles, floor cells with the highest and lowest floor height, and the last `floor_fit` correction (height change, tilt, frames without one).
 
 ```cpp
 #include "srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp"
@@ -91,7 +93,7 @@ srf_engine::App app([](srf_engine::Context& context) {
 
 All pure computation (no node, no threads):
 
-- **`TsdfMap`** (`tsdf_map.hpp`): block-sparse TSDF (8×8×8 voxel blocks around surfaces only, block list in a hash, voxel values on the device) with projective, noise-aware updates as in KinectFusion / voxblox / nvblox. Moved objects disappear once the camera sees through where they were; occluded voxels and directions with no measurement (holes, the gripper, outside the view) are left as they are; surfaces seen far and shallow stay. `integrate(points, colors, map_from_camera, stamp)` takes points in the camera optical frame; `surface(min_weight)` returns the surface voxels; `backend_name()` tells which device it ended up on. A GPU failure falls back to the cpu and starts over.
+- **`TsdfMap`** (`tsdf_map.hpp`): block-sparse TSDF (8×8×8 voxel blocks around surfaces only, block list in a hash, voxel values on the device) with projective, noise-aware updates as in KinectFusion / voxblox / nvblox. Moved objects disappear once the camera sees through where they were; occluded voxels and directions with no measurement (holes, the gripper, outside the view) are left as they are; surfaces seen far and shallow stay. `integrate(points, colors, map_from_camera, stamp)` takes points in the camera optical frame; `surface(min_weight)` returns the surface voxels; `backend_name()` tells which device it ended up on. A GPU failure falls back to the cpu and starts over. `mesh(mesher)` builds the surface mesh with a `SurfaceMesher` (default surface nets).
 - **`find_object_boxes`** (`object_boxes.hpp`): boxes of the clusters standing on the floor. The floor height is measured locally from the rebuilt floor (per `floor_cell`), not taken as z = 0; clusters larger than `max_size` (walls) or with fewer than `min_points` (noise) are dropped, and a `MapMask` skips what the 2D map already has. `box_pose` turns a box into the marker pose + scale above.
 - **`body_shapes` / `inside`** (`robot_body.hpp`): a URDF's collision shapes per link, and a point-in-shape test with padding.
 - **`read_cloud` / `make_cloud`** (`cloud_io.hpp`): `PointCloud2` ↔ point and color arrays (rgb optional; gray when missing).

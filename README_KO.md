@@ -2,7 +2,7 @@
 
 # srf-point-cloud-reconstruction — 포인트 클라우드로 3D 재구성
 
-> **요약**: nvblox와 같은 자리의 srf 로봇용 3D 재구성 라이브러리입니다. **point_cloud_reconstruction** node는 카메라의 포인트 클라우드와 TF로 **TSDF** 지도를 쌓고(cpu, 또는 OpenCL로 GPU에서), URDF로 로봇 자기 몸을 매 클라우드에서 빼며, 다시 만든 표면과 **바닥 위 물체를 3D 마커**(`MapMarkers`)로 publish합니다. 아무것도 그리지 않고 메시 · 뷰어 · 시뮬레이터도 모릅니다 — 그리는 것은 이 라이브러리를 쓰는 애플리케이션입니다.
+> **요약**: nvblox와 같은 자리의 srf 로봇용 3D 재구성 라이브러리입니다. **point_cloud_reconstruction** node는 카메라의 포인트 클라우드와 TF로 **TSDF** 지도를 쌓고(cpu, 또는 OpenCL로 GPU에서), URDF로 로봇 자기 몸을 매 클라우드에서 빼며, 다시 만든 표면과 **바닥 위 물체를 3D 마커**(`MapMarkers`)로 publish합니다. 아무것도 그리지 않고 뷰어 · 시뮬레이터도 모릅니다 — 그리는 것은 이 라이브러리를 쓰는 애플리케이션입니다. 메시는 같은 프로세스의 리스너(`set_mesh_listener`)가 있을 때만 만듭니다.
 
 ![이 라이브러리가 publish한 것을 그리는 object-detector(srf-examples recycling-ws): 로봇의 포인트 클라우드로 다시 만든 TSDF 표면, 로봇 모델, lidar 점, 바닥 위 물체를 둘러싼 3D 상자](docs/images/object-detector-tsdf-objects.png)
 
@@ -68,7 +68,9 @@
 
 토픽·프레임·경로 매개변수는 읽기 전용입니다(ROS 2 `read_only`): `<노드>/set_parameters` 로 바꾸려 하면 거절하고, 노드를 켤 때만 정해집니다. 나머지 매개변수는 바꾸면 바로 적용됩니다.
 
-TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`, `clear_range_m`, `occluded_clear_m`)을 바꾸면 지도를 처음부터 다시 쌓습니다. 쌓기는 node 자체의 작업 스레드에서 돌아 executor를 막지 않고, 밀리면 가장 새 클라우드가 이깁니다. `stats()`는 쓰는 장치(예: `"mps: Apple M1 Max"`), TSDF 블록, 표면 칸, 물체, 쌓은 클라우드 수, 몸 모양 수, 마지막 클라우드에서 자기 몸이라 버린 점 수를 돌려줍니다.
+**메시 리스너.** `set_mesh_listener(MeshListener)`는 토픽이 아니라 같은 프로세스 안의 콜백입니다(아직 메시 메시지 타입이 없습니다). 클라우드를 쌓을 때마다 TSDF 표면 메시(꼭짓점 위치 · 법선 · 카메라 색 · 삼각형, `TsdfMesh`)를 받으며, `mesher` 방법으로 다듬은 표면에서 만듭니다. 리스너가 없으면 메시를 만들지 않습니다. `set_mesh_listener(nullptr)`로 끊습니다.
+
+TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`, `clear_range_m`, `occluded_clear_m`)을 바꾸면 지도를 처음부터 다시 쌓습니다. 쌓기는 node 자체의 작업 스레드에서 돌아 executor를 막지 않고, 밀리면 가장 새 클라우드가 이깁니다. `stats()`는 쓰는 장치(예: `"mps: Apple M1 Max"`), TSDF 블록, 표면 칸, 물체, 쌓은 클라우드 수, 몸 모양 수, 마지막 클라우드에서 자기 몸이라 버린 점 수, 메시 삼각형 수, 바닥 칸 수 · 가장 높은 · 낮은 바닥, 마지막 `floor_fit` 보정(높이 변화 · 기울기 · 보정을 못 찾은 장 수)을 돌려줍니다.
 
 ```cpp
 #include "srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp"
@@ -91,7 +93,7 @@ srf_engine::App app([](srf_engine::Context& context) {
 
 모두 순수 계산입니다(node, 스레드 없음):
 
-- **`TsdfMap`** (`tsdf_map.hpp`): 블록 단위 희소 TSDF(표면 둘레에만 8×8×8 칸 블록, 블록 목록은 해시, 칸 값은 장치에). KinectFusion / voxblox / nvblox처럼 투영 방식으로, depth 잡음을 고려해 갱신합니다. 옮겨진 물체는 카메라가 그 자리를 꿰뚫어 보면 사라지고, 가려진 칸과 측정이 없는 방향(구멍, 그리퍼, 시야 밖)은 그대로 두며, 멀리 비스듬히 본 표면도 남습니다. `integrate(points, colors, map_from_camera, stamp)`는 카메라 광학 프레임의 점을 받고, `surface(min_weight)`는 표면 칸을, `backend_name()`은 실제로 쓰게 된 장치를 돌려줍니다. GPU가 실패하면 cpu로 바꿔 처음부터 쌓습니다.
+- **`TsdfMap`** (`tsdf_map.hpp`): 블록 단위 희소 TSDF(표면 둘레에만 8×8×8 칸 블록, 블록 목록은 해시, 칸 값은 장치에). KinectFusion / voxblox / nvblox처럼 투영 방식으로, depth 잡음을 고려해 갱신합니다. 옮겨진 물체는 카메라가 그 자리를 꿰뚫어 보면 사라지고, 가려진 칸과 측정이 없는 방향(구멍, 그리퍼, 시야 밖)은 그대로 두며, 멀리 비스듬히 본 표면도 남습니다. `integrate(points, colors, map_from_camera, stamp)`는 카메라 광학 프레임의 점을 받고, `surface(min_weight)`는 표면 칸을, `backend_name()`은 실제로 쓰게 된 장치를 돌려줍니다. GPU가 실패하면 cpu로 바꿔 처음부터 쌓습니다. `mesh(mesher)`는 `SurfaceMesher`(기본값 surface nets)로 표면 메시를 만듭니다.
 - **`find_object_boxes`** (`object_boxes.hpp`): 바닥 위에 선 덩어리들의 상자. 바닥 높이는 z = 0으로 두지 않고 다시 만든 바닥에서 그 자리마다(`floor_cell` 칸마다) 잽니다. `max_size`보다 큰 덩어리(벽)와 점이 `min_points`보다 적은 덩어리(잡음)는 빼고, `MapMask`로 2D 지도에 이미 있는 것은 건너뜁니다. `box_pose`는 상자를 위의 마커 pose + scale로 바꿉니다.
 - **`body_shapes` / `inside`** (`robot_body.hpp`): URDF의 링크별 충돌 모양과, 여유(padding)를 둔 점-모양 안 판정.
 - **`read_cloud` / `make_cloud`** (`cloud_io.hpp`): `PointCloud2` ↔ 점 · 색 배열(rgb는 없어도 됨, 없으면 회색).
