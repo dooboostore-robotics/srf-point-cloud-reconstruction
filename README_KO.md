@@ -30,23 +30,24 @@
 | 입력 | `slam_status_topic` (기본 `""` = 끔) | `std_msgs/String` (latched) | SLAM 상태. 바뀔 때마다 쌓던 것을 비운다 |
 | 입력 | `clear_cloud_topic` (기본 `""` = 끔) | `sensor_msgs/PointCloud2` | 360° 3D 라이다 (x 앞 · y 왼쪽 · z 위): 비우기만 |
 | 출력 | `point_cloud_reconstruction/objects` | `srf_msgs/MapMarkers` | 바닥 위 물체마다 마커 하나 |
-| 출력 | `map_surface` | `sensor_msgs/PointCloud2` | `map` 좌표의 TSDF 표면, 표면 칸마다 점 하나(그 칸에 떨어진 측정점의 평균 자리와 색) |
+| 출력 | `map_surface` | `sensor_msgs/PointCloud2` | `map` 좌표의 TSDF 표면, 표면 칸마다 점 하나(그 칸에 떨어진 측정점의 평균 자리와 색. rgb 0 인 점은 색이 없는 점: 모양만 쌓고, 색이 한 번도 안 온 칸은 회색 160) |
 | 출력 | `points` | `sensor_msgs/PointCloud2` | 자기 몸을 뺀 이번 장(센서 좌표, 그 장의 시각). 위치 추정([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer))의 입력 |
 | 출력 | `point_cloud_reconstruction/floor` | `srf_msgs/MapMarkers` | 바닥을 잰 칸(20 cm)마다 마커 하나: `kind` `"floor"`, 칸 가운데와 그 바닥 높이 |
+| 출력 | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | 색 있는 면을 8 칸짜리 블록으로, 바뀐 블록만 (새로 구독한 쪽이 있을 때, 비운 뒤, `<노드>/resend_mesh` 를 부르면 `clear` 와 함께 전체). 구독한 쪽이 있을 때만 만든다. 색의 alpha 1 = 본 면, 0.5 = `fill_holes` 가 채운 면. `seq` 는 메시지마다 1 씩 는다: 건너뛰었으면 `<노드>/resend_mesh` 를 부른다. 전체는 메시지 여러 장으로 오니 `QOS_KEEP_ALL` 로 구독한다 |
 
 물체 마커: `name` `object_<n>`(메시지 하나 안에서만 고유), `kind` `"object"`, `frame_id` `map`, `owner` node 이름, `properties` `points`(표면 칸 수), `persistent` false. `pose.position`은 상자 가운데(z는 높이 중간)이고 축은 길이 순서입니다 — **local x = 장축**(길이 / 폭 / 높이 중 가장 긴 쪽: 세워진 캔은 장축이 위아래), local y = 가운데 축, **local z = 짧은 축**. `scale`도 같은 순서의 길이(x ≥ y ≥ z, m)이므로 장축 방향은 `rotate(pose.orientation, (1, 0, 0))`, 그 길이는 `scale.x`입니다. 클라우드를 쌓을 때마다 전체를 다시 publish합니다.
 
-**자기 몸 거르기.** ROS `robot_body_filter`와 같은 방식: URDF 링크마다 충돌 모양(상자, 원기둥, 구; 메시는 STL의 외곽 상자)을 클라우드 시각의 그 링크 TF에 놓고, 그 안(+ `self_filter_padding`)에 든 점을 쌓기 전에 버립니다 — 베이스, 팔, 그리퍼 손가락이 어디에 있든. 링크마다 설정할 것은 없습니다: URDF가 링크를 알려 주고 `robot_state_publisher`([srf-tf](https://github.com/dooboostore-robotics/srf-tf))가 그 TF를 냅니다. `package://<패키지>/<경로>` 메시는 `<package_path>/<패키지>/<경로>`에서 찾고, 읽지 못한 메시는 경고를 남기고 뺍니다.
+**자기 몸 거르기.** ROS `robot_body_filter`와 같은 방식: URDF 링크마다 충돌 모양(상자, 원기둥, 구; 메시는 STL의 외곽 상자)을 클라우드 시각의 그 링크 TF에 놓고, 그 안(+ `self_filter_padding`)에 든 점을 쌓기 전에 버립니다 — 베이스, 팔, 그리퍼 손가락이 어디에 있든. 링크마다 설정할 것은 없습니다: URDF가 링크를 알려 주고 `robot_state_publisher`([srf-tf](https://github.com/dooboostore-robotics/srf-tf))가 그 TF를 냅니다. `package://<패키지>/<경로>` 메시는 App 의 표 (`Context::Options::packages`, `context.packages()`) 로 `packages[<패키지>]/<경로>`에서 찾고, 읽지 못한 메시는 경고를 남기고 뺍니다.
 
 **파라미터**(기본값. 시작 값은 생성자의 `parameters`나 `Context::Options::parameters`로, 실행 중에는 파라미터 service로):
 
 | 파라미터 | 기본값 | |
 |---|---|---|
 | `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | 입력 (읽기 전용) |
-| `floor_topic` · `loaded_surface_topic` · `slam_status_topic` · `clear_cloud_topic` | `point_cloud_reconstruction/floor` · `map_surface_loaded` · `""` · `""` | `""` = 구독 안 함 (읽기 전용) |
-| `objects_topic` · `surface_topic` · `points_topic` | `point_cloud_reconstruction/objects` · `map_surface` · `points` | 출력 (읽기 전용) |
+| `floor_topic` · `loaded_surface_topic` · `slam_status_topic` · `clear_cloud_topic` · `map_path_topic` | `point_cloud_reconstruction/floor` · `map_surface_loaded` · `""` · `""` · `map_path` | `""` = 구독 안 함 (읽기 전용) |
+| `objects_topic` · `surface_topic` · `points_topic` · `mesh_topic` | `point_cloud_reconstruction/objects` · `map_surface` · `points` · `point_cloud_reconstruction/mesh` | 출력 (읽기 전용) |
+| `enable_objects` · `enable_floor` · `enable_mesh` | `true` | 실행 중에 토픽을 끄고 켠다. `enable_objects` 와 `enable_floor` 를 둘 다 끄면 물체를 찾지도 않는다 |
 | `map_frame` | `map` | TSDF, 표면, 마커의 frame (읽기 전용) |
-| `package_path` | `""` | `package://` 메시를 찾는 폴더 (읽기 전용) |
 | `self_filter_padding` | 0.02 m | 몸 모양을 이만큼 부풀린다(0 = 자기 몸 거르기 끔) |
 | `device` | `auto` | TSDF 계산 장치: `auto`(cuda → gpu → mps → cpu) · `cuda` · `gpu` · `mps` · `cpu`. 못 쓰면 다음 것으로 |
 | `voxel_size` | 0.01 m | |
@@ -54,6 +55,9 @@
 | `max_weight` | 20 | 가중치 상한(작을수록 바뀐 세계를 빨리 따라간다) |
 | `decay_half_life` | 0 s | 가중치가 반이 되는 시간(0 = 끔) |
 | `depth_noise` | 0.005 m | 1 m에서 depth 잡음 σ, 거리²로 커진다(클수록 덜 지운다) |
+| `min_weight` | 0.2 | 가중치가 이보다 작은 칸은 표면으로도 메시로도 내지 않는다 |
+| `min_view_angle_deg` | 10° | 광선과 이보다 작은 각으로 늘어선 측정은 쌓기 전에 버린다: 물체 끝과 그 뒤 사이로 늘어진 점이다 (laser_filters `ScanShadowsFilter` 와 같은 판정, 0 = 다 쓴다) |
+| `weight_by_range` | `true` | 측정의 가중치: `false` = 늘 1, `true` = 1 / 거리² (1 m 안은 1) × 보는 각의 cos. 가까이서 똑바로 본 것이 이긴다. 먼 면이 나오려면 `min_weight` 를 낮춰야 한다 |
 | `max_range_m` | 3.0 m | 카메라에서 이보다 먼 점은 표면으로 쌓지 않는다 |
 | `clear_range_m` | 0 m | 이 거리까지의 먼 점은 그 앞 칸을 비우는 데만 쓴다 (`max_range_m` 이하 = 끔) |
 | `occluded_clear_m` | 0 m | 0보다 크면: 다시 본 방향에서 3×3 이웃 측정 모두보다 `truncation`(+ 잡음) 넘게, 이 거리 안쪽 뒤의 옛 칸을 지운다. 얇은 물체의 진짜 뒷면도 앞에서 보는 동안 지워진다 (0 = 끔) |
@@ -61,16 +65,22 @@
 | `clear_miss_min_deg` · `clear_miss_max_deg` · `clear_miss_ring_deg` | -15 · 15 · 2 | 그때 보는 라이다의 위아래 범위와 줄 간격 |
 | `floor_fit` | `false` | 장마다 바닥 평면을 찾아 지도 z = 0 · 수평이 되게 자세를 보정 (기울기 ≤ 6°, 높이 ≤ 12 cm). 바닥이 안 보이면 1 s 안의 마지막 보정을 쓴다 |
 | `integrate_period` | 0.2 s | 클라우드를 쌓는 간격 |
-| `mesher` | `surface_nets` | 메시 리스너에 주는 메시를 만드는 방법: `surface_nets`(복셀 정육면체마다 꼭짓점 하나, 부드럽고 삼각형이 적다) 또는 `marching_cubes`(0을 지나는 모서리마다 꼭짓점, 모서리에 딱 맞는다). `surface_mesher.hpp`의 `SurfaceMesher` 하위 클래스 |
+| `enable_reintegration` | `true` | 쌓은 구름을 갖고 있다가 SLAM 이 loop 를 닫으면(`map_path_topic`) 고친 자세로 지도를 통째로 다시 쌓는다. 아래 "loop 뒤 다시 쌓기" |
+| `reintegration_memory_mb` | 500 MB | 갖고 있는 구름의 상한. 넘으면 덜 움직인 장부터 뺀다(간격 2 cm · 1°, 그다음 두 배씩). 지나온 곳은 모두 남는다 |
+| `base_frame` | `base_footprint` | `map_path_topic` 의 자세가 가리키는 frame (srf-cartographer 의 `tracking_frame`) |
+| `mesher` | `surface_nets` | 메시를 만드는 방법: `surface_nets`(복셀 정육면체마다 꼭짓점 하나, 부드럽고 삼각형이 적다) 또는 `marching_cubes`(0을 지나는 모서리마다 꼭짓점, 모서리에 딱 맞는다). `surface_mesher.hpp`의 `SurfaceMesher` 하위 클래스 |
+| `fill_holes` | `none` | 메시(`mesh_topic`, 메시 리스너)의 구멍. 글자로 준다 (yaml에서는 따옴표로): `"none"` = 본 면만, `"0.15"` = **지름** 15 cm까지의 구멍을 덮는다 (Open3D의 `hole_size`는 반지름이라 다르다), `"full"` = 방 안의 가려진 곳을 다 덮는다: 카메라가 비었다고 본 공간의 겉면이라(Curless & Levoy 1996) 통로와 문은 그대로 열려 있고, 한 번도 못 본 기둥은 둘레의 바닥 · 책상 높이로 덮는다. 못 본 천장과 벽 바깥에는 면을 만들지 않아 위에서도 방 안이 보인다. 큰 방은 몇 초가 걸리고(11 × 17 m, 3 cm 칸, 바쁜 PC에서 약 5 초) 매번 전체를 새로 만든다. 보여 주는 메시에만 듣는다: surface 토픽, 물체, 바닥에는 덮은 면이 들어가지 않는다. 덮은 삼각형 수와 넓이는 `stats()`에, 어느 삼각형인지는 `TsdfMesh::filled`에 있다. 바꾸면 다음 메시부터 듣고 지도는 그대로다 |
 | `smooth` | 10 | 표면을 Taubin으로 다듬는 횟수 (0 = 복셀 그대로). 바닥 높이·기울기, 물체 상자 높이, surface 토픽, 메시가 모두 다듬은 표면에서 나온다 |
 | `smooth_lambda` | 0.5 | 한 번에 점을 이웃 평균 쪽으로 당기는 비율 (0 ~ 1) |
 | `smooth_mu` | -0.53 | 당긴 뒤 되미는 비율 (-1 ~ 0). 면이 줄지 않게 \|μ\|를 λ보다 조금 크게 |
 
+**이 셋의 기본값을 정한 숫자** (2026-12-23, 시뮬 교실 11 × 17 m 를 실물에 맞춘 D435 잡음으로 한 바퀴, 참 자세, 3 cm 칸, 고르는 데 쓰지 않은 두 방): 만든 면이 진짜 면의 2 cm 안인 비율 63 → 97 %, 메시 F-score 2 cm 65 → 80, 5 cm 80 → 89. `occluded_clear_m` 까지 1.5 → 0 이면 88 · 95: 다시 본 화각의 뒤를 지우면서 진짜 면도 지우기 때문이다. 정지한 방을 훑을 때는 0, 물건이 움직이는 곳은 켠다. 치운 물건은 꿰뚫어 보면 0 이어도 남지 않지만, 옮긴 물건이 옛 자리를 덮으면 그 속에 옛 면이 남는다. 가까이 1 cm 칸 (물체 넷, 네 번): 네 물체 모두 찾는 것과 크기 오차 6 mm 는 그대로, 없는 물체는 260 → 189 개.
+
 토픽·프레임·경로 매개변수는 읽기 전용입니다(ROS 2 `read_only`): `<노드>/set_parameters` 로 바꾸려 하면 거절하고, 노드를 켤 때만 정해집니다. 나머지 매개변수는 바꾸면 바로 적용됩니다.
 
-**메시 리스너.** `set_mesh_listener(MeshListener)`는 토픽이 아니라 같은 프로세스 안의 콜백입니다(아직 메시 메시지 타입이 없습니다). 클라우드를 쌓을 때마다 TSDF 표면 메시(꼭짓점 위치 · 법선 · 카메라 색 · 삼각형, `TsdfMesh`)를 받으며, `mesher` 방법으로 다듬은 표면에서 만듭니다. 리스너가 없으면 메시를 만들지 않습니다. `set_mesh_listener(nullptr)`로 끊습니다.
+**메시.** `mesher` 방법으로 만들어 다듬습니다. 칸의 사본으로 따로 도는 스레드에서, 많아야 1 초에 한 번 만들어서 그동안에도 쌓기와 표면 내기는 이어집니다. 바뀐 블록과 그 둘레만 다시 만들어(표면 점도 같습니다) 3 cm 칸에서는 메시가 카메라보다 대개 0.2–0.8 초 늦습니다(11 × 17 m 방, 바쁜 PC). 1.5 cm 칸은 이 크기의 방에서 따라가지 못합니다: 처음 1 분은 0.2–2 초, 그 뒤는 10 초 안팎입니다. `fill_holes: "full"`과 메시 리스너는 늘 전체를 새로 만듭니다. 다른 프로세스는 `mesh_topic`으로 받고, 같은 프로세스에서는 `set_mesh_listener(MeshListener)`가 만들 때마다 `TsdfMesh` 전체(꼭짓점 위치 · 법선 · 카메라 색 · 삼각형)를 받습니다. 듣는 쪽도 구독한 쪽도 없으면 만들지 않습니다. `set_mesh_listener(nullptr)`로 끊습니다.
 
-TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`, `clear_range_m`, `occluded_clear_m`)을 바꾸면 지도를 처음부터 다시 쌓습니다. 쌓기는 node 자체의 작업 스레드에서 돌아 executor를 막지 않고, 밀리면 가장 새 클라우드가 이깁니다. `stats()`는 쓰는 장치(예: `"mps: Apple M1 Max"`), TSDF 블록, 표면 칸, 물체, 쌓은 클라우드 수, 몸 모양 수, 마지막 클라우드에서 자기 몸이라 버린 점 수, 메시 삼각형 수, 바닥 칸 수 · 가장 높은 · 낮은 바닥, 마지막 `floor_fit` 보정(높이 변화 · 기울기 · 보정을 못 찾은 장 수)을 돌려줍니다.
+TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `min_weight`, `min_view_angle_deg`, `weight_by_range`, `max_range_m`, `clear_range_m`, `occluded_clear_m`)을 바꾸면 지도를 처음부터 다시 쌓습니다. `points` 내기와 TSDF 쌓기는 node 자체의 스레드에서 따로 돌아 executor를 막지 않고, TSDF가 바빠도 `points`는 `integrate_period`마다 나갑니다. 쌓기는 한 장에 몇 ms 지만 표면(뽑기 · 다듬기 · 물체)은 방 하나를 쌓으면 1 초쯤 걸립니다: 기다리는 클라우드가 있거나 지난 표면이 `integrate_period`보다 오래 걸렸으면 쌓기만 하고, 표면은 지난번 걸린 시간의 2 배마다(클라우드 시각, 적어도 1 초 간격) 냅니다 — 표면이 차지하는 시간이 절반을 넘지 않습니다. 클라우드가 1 초 끊기면 쌓은 것을 모두 담아 한 번 더 냅니다. 25 장까지 기다리고, 넘치면 오래된 것을 버립니다. 이렇게 버린 수는 `stats()`와 1 초마다 `diagnostics`에 나옵니다(`points_skipped`, `tsdf_skipped`). 거기에 `device`, `blocks`, `surface`, `integrate_ms`, `surface_ms`, `history_shots`, `history_mb`, `reintegrating`, `reintegrations`, `reintegration_s`, `mesh_busy`, `mesh_stamp`(마지막 메시가 담은 클라우드의 시각), `mesh_ms`, `mesh_triangles`, `mesh_filled_triangles` 도 같이 있습니다. `wait_points(초)`는 받은 클라우드를 `points`로 다 낼 때까지 기다립니다 — 재생에서 다음 장을 주기 전에 부릅니다. `stats()`는 쓰는 장치(예: `"mps: Apple M1 Max"`), TSDF 블록, 표면 칸, 물체, 쌓은 클라우드 수, 몸 모양 수, 마지막 클라우드에서 자기 몸이라 버린 점 수, 메시 삼각형 수, 바닥 칸 수 · 가장 높은 · 낮은 바닥, 마지막 `floor_fit` 보정(높이 변화 · 기울기 · 보정을 못 찾은 장 수)을 돌려줍니다.
 
 ```cpp
 #include "srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp"
@@ -78,15 +88,17 @@ TSDF 값(`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, 
 srf_engine::App app([](srf_engine::Context& context) {
   std::vector<std::unique_ptr<srf_engine::Node>> nodes;
   nodes.push_back(std::make_unique<srf_point_cloud_reconstruction::PointCloudReconstructionNode>(
-      context, "point_cloud_reconstruction", std::map<std::string, srf_engine::ParamValue>{{"package_path", std::string("/path/to/description")}}));
+      context, "point_cloud_reconstruction"));
   return nodes;
-}, network);
+}, options);  // options.packages = srf_engine::AppConfig::load("configs/app.yaml").packages() — package:// 메시
 ```
 
 ## 불러온 지도 · SLAM 상태 · 라이다 비우기
 
 - **불러온 3D 지도** (`loaded_surface_topic`): 받으면 쌓던 것을 비우고 바탕으로 깝니다. `map_surface` 에는 새로 쌓은 것 + 그것이 덮지 않는 칸의 불러온 점이 나가며, 불러온 점은 `rgb` 의 맨 위 바이트가 1 입니다. 바닥 · 물체 · 메시는 새로 쌓은 것으로만 만듭니다.
 - **SLAM 상태** (`slam_status_topic`): 값이 바뀔 때마다 지도를 비웁니다. `idle` 인 동안은 쌓지 않고, 불러온 표면도 내지 않습니다.
+- **loop 뒤 다시 쌓기** (`map_path_topic`, `nav_msgs/Path`): SLAM 이 지나온 자세를 고치면, 옛 자세로 쌓은 것은 어긋난 채 남는다(겹벽). 노드는 쌓은 구름을 방향마다 점 하나로 줄여(측정마다 6 바이트, D435 한 장에 약 120 KB) odom 자세와 함께 갖고 있다. 고친 자세가 오고 한 장이라도 1 cm · 0.3° 넘게 옮겨졌으면, 새 구름을 쌓는 사이사이에 고친 자세로 지도를 처음부터 하나 더 쌓고 다 되면 바꾼다. 그때까지 화면에는 옛 지도가 있다. 그동안 또 닫힌 loop 는 그다음에 한다. keyframe 사이의 장은 앞뒤 keyframe 을 따라간다. `clear_cloud_topic` 의 구름은 갖고 있지 않다(라이다만 지운 것은 돌아올 수 있다). 비우기, 새 지도, 불러온 지도는 보관도 비운다.
+- **비우기**: 서비스 `<노드>/reset` (`std_srvs/Trigger`).
 - **라이다 비우기** (`clear_cloud_topic`): 클라우드를 정육면체 여섯 면으로 나눠 광선이 지나간 빈 칸만 고칩니다. 새 칸이나 표면은 만들지 않으며, 카메라로 지도가 만들어진 뒤에만 동작합니다. `integrate_period` 마다 한 장입니다. 검은 · 투명한 면은 '맞은 것 없음' 으로 보일 수 있습니다.
 
 ## Node 없이 쓸 수 있는 부품
@@ -100,7 +112,7 @@ srf_engine::App app([](srf_engine::Context& context) {
 
 ## 빌드
 
-srf-engine과 srf-tf를 이 저장소 옆에 두세요(또는 `-DSRF_ENGINE_DIR=` / `-DSRF_TF_DIR=`를 넘기세요. 둘 다 없으면 GitHub에서 한 번 받아옵니다). OpenCL은 없어도 됩니다: 없으면 TSDF는 cpu에서만 돕니다(CMake가 어느 쪽인지 출력합니다).
+srf-engine과 srf-tf를 이 저장소 옆에 두세요(또는 `-DSRF_ENGINE_DIR=` / `-DSRF_TF_DIR=`를 넘기세요. 둘 다 없으면 GitHub에서 한 번 받아옵니다). OpenCL은 없어도 됩니다: 없으면 TSDF는 cpu에서만 돕니다(CMake가 어느 쪽인지 출력합니다). GPU 장치는 srf-engine이 고릅니다(`srf_engine/compute/opencl_device.hpp`, `SRF_ENGINE_HAS_OPENCL`).
 
 ```bash
 git clone https://github.com/dooboostore-robotics/srf-engine.git

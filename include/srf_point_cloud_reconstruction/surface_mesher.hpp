@@ -15,7 +15,7 @@
 
 namespace srf_point_cloud_reconstruction {
 
-// 메시를 만들 TSDF 칸 (읽기 전용). 칸 값 배치는 백엔드 그대로: [0] 거리 (m, 안쪽 −) · [1] 가중치 · [2..4] 칸 안 측정점 평균 · [5..7] 색 · [8] 모습 가중치
+// 메시를 만들 TSDF 칸 (읽기 전용). 칸 값 배치는 백엔드 그대로: [0] 거리 (m, 안쪽 −) · [1] 가중치 · [2..4] 칸 안 측정점 평균 · [5..7] 색 (모르면 음수) · [8] 모습 가중치
 struct TsdfVoxels {
   static constexpr int kBlock = 8;
   static constexpr int kBlockVoxels = kBlock * kBlock * kBlock;

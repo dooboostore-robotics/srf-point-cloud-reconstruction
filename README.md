@@ -30,23 +30,24 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 | in | `slam_status_topic` (default `""` = off) | `std_msgs/String` (latched) | SLAM state; every change empties the map |
 | in | `clear_cloud_topic` (default `""` = off) | `sensor_msgs/PointCloud2` | 360° 3D lidar (x forward · y left · z up): clearing only |
 | out | `point_cloud_reconstruction/objects` | `srf_msgs/MapMarkers` | one marker per object on the floor |
-| out | `map_surface` | `sensor_msgs/PointCloud2` | TSDF surface in `map`, one point per surface voxel (mean position and color of the points that fell in it) |
+| out | `map_surface` | `sensor_msgs/PointCloud2` | TSDF surface in `map`, one point per surface voxel (mean position and color of the points that fell in it; points with rgb 0 have no color: they only build the shape, and a voxel that never got a color is gray 160) |
 | out | `points` | `sensor_msgs/PointCloud2` | this frame with the robot's own body removed (sensor frame, the frame's stamp); the input of pose estimation ([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer)) |
 | out | `point_cloud_reconstruction/floor` | `srf_msgs/MapMarkers` | one marker per measured floor cell (20 cm): `kind` `"floor"`, cell center and floor height |
+| out | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | colored surface in blocks of 8 voxels, only the blocks that changed (`clear` + everything for a new subscriber, after a reset and on `<node>/resend_mesh`). Built only while someone subscribes. Color alpha 1 = seen, 0.5 = filled by `fill_holes`. `seq` grows by 1 per message: after a gap call `<node>/resend_mesh`. Subscribe with `QOS_KEEP_ALL`: a whole map comes as several messages |
 
 Each object marker: `name` `object_<n>` (unique within one message), `kind` `"object"`, `frame_id` `map`, `owner` the node name, `properties` `points` (surface voxels), `persistent` false. `pose.position` is the box center (z at mid height) and the axes are ordered by length — **local x = long axis** (the longest of length / width / height: a standing can's long axis is vertical), local y = middle axis, **local z = short axis**. `scale` holds the lengths in the same order (x ≥ y ≥ z, meters), so the long axis direction is `rotate(pose.orientation, (1, 0, 0))` and its length `scale.x`. The whole set is published again after every integrated cloud.
 
-**Self filter.** Like ROS `robot_body_filter`: every URDF link's collision shapes (box, cylinder, sphere; a mesh becomes its STL bounding box) are placed at that link's TF at the cloud's stamp, and points inside them (+ `self_filter_padding`) are dropped before integration — the base, the arm and the gripper fingers, wherever they are. Nothing to configure per link: the URDF lists the links and `robot_state_publisher` ([srf-tf](https://github.com/dooboostore-robotics/srf-tf)) publishes their TF. `package://<package>/<path>` meshes are found as `<package_path>/<package>/<path>`; meshes that cannot be read are skipped with a warning.
+**Self filter.** Like ROS `robot_body_filter`: every URDF link's collision shapes (box, cylinder, sphere; a mesh becomes its STL bounding box) are placed at that link's TF at the cloud's stamp, and points inside them (+ `self_filter_padding`) are dropped before integration — the base, the arm and the gripper fingers, wherever they are. Nothing to configure per link: the URDF lists the links and `robot_state_publisher` ([srf-tf](https://github.com/dooboostore-robotics/srf-tf)) publishes their TF. `package://<package>/<path>` meshes are found as `packages[<package>]/<path>` from the App's table (`Context::Options::packages`, `context.packages()`); meshes that cannot be read are skipped with a warning.
 
 **Parameters** (defaults; start values through the constructor's `parameters` or `Context::Options::parameters`, at run time through the parameter service):
 
 | Parameter | Default | |
 |---|---|---|
 | `cloud_topic` · `map_topic` · `description_topic` | `camera/depth/color/points` · `map` · `robot_description` | inputs (read-only) |
-| `floor_topic` · `loaded_surface_topic` · `slam_status_topic` · `clear_cloud_topic` | `point_cloud_reconstruction/floor` · `map_surface_loaded` · `""` · `""` | `""` = not subscribed (read-only) |
-| `objects_topic` · `surface_topic` · `points_topic` | `point_cloud_reconstruction/objects` · `map_surface` · `points` | outputs (read-only) |
+| `floor_topic` · `loaded_surface_topic` · `slam_status_topic` · `clear_cloud_topic` · `map_path_topic` | `point_cloud_reconstruction/floor` · `map_surface_loaded` · `""` · `""` · `map_path` | `""` = not subscribed (read-only) |
+| `objects_topic` · `surface_topic` · `points_topic` · `mesh_topic` | `point_cloud_reconstruction/objects` · `map_surface` · `points` · `point_cloud_reconstruction/mesh` | outputs (read-only) |
+| `enable_objects` · `enable_floor` · `enable_mesh` | `true` | switch the topic off and on while running. With both `enable_objects` and `enable_floor` off, objects are not searched at all |
 | `map_frame` | `map` | frame of the TSDF, the surface and the markers (read-only) |
-| `package_path` | `""` | folder where `package://` meshes are found (read-only) |
 | `self_filter_padding` | 0.02 m | body shapes are grown by this (0 = self filter off) |
 | `device` | `auto` | TSDF device: `auto` (cuda → gpu → mps → cpu) · `cuda` · `gpu` · `mps` · `cpu`; falls back to the next one |
 | `voxel_size` | 0.01 m | |
@@ -54,6 +55,9 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 | `max_weight` | 20 | weight cap (smaller = follows a changed world sooner) |
 | `decay_half_life` | 0 s | time for weights to halve (0 = off) |
 | `depth_noise` | 0.005 m | depth σ at 1 m, grows with range² (larger = erases less) |
+| `min_weight` | 0.2 | voxels with less weight than this are neither surface nor mesh |
+| `min_view_angle_deg` | 10° | measurements lying along their viewing ray more steeply than this are dropped before integration: points smeared between a near edge and what is behind it (same test as laser_filters `ScanShadowsFilter`; 0 = keep all) |
+| `weight_by_range` | `true` | weight of a measurement: `false` = always 1; `true` = 1 / range² (1 within 1 m) × cos of the viewing angle, so what was seen near and head-on wins. Far surfaces then need a lower `min_weight` |
 | `max_range_m` | 3.0 m | points farther from the camera do not create surface |
 | `clear_range_m` | 0 m | farther points up to this distance only clear the voxels in front of them (≤ `max_range_m` = off) |
 | `occluded_clear_m` | 0 m | when > 0: in a direction seen again, old voxels more than `truncation` (+ noise) behind all 3×3 neighbouring measurements, within this distance, are erased. The real back face of a thin object is erased too while seen from the front (0 = off) |
@@ -61,16 +65,22 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 | `clear_miss_min_deg` · `clear_miss_max_deg` · `clear_miss_ring_deg` | -15 · 15 · 2 | vertical range and ring spacing of that lidar |
 | `floor_fit` | `false` | per frame, fit the floor plane and correct the pose so it is level at map z = 0 (tilt ≤ 6°, shift ≤ 12 cm). Without a visible floor the last correction is reused for up to 1 s |
 | `integrate_period` | 0.2 s | interval between integrated clouds |
-| `mesher` | `surface_nets` | how the mesh for the mesh listener is built: `surface_nets` (one vertex per voxel cube, smooth, fewer triangles) or `marching_cubes` (a vertex on every crossing edge, follows edges exactly) — `SurfaceMesher` subclasses in `surface_mesher.hpp` |
+| `enable_reintegration` | `true` | keep the integrated clouds and rebuild the whole map with the corrected poses when SLAM closes a loop (`map_path_topic`); see "Loop closures" |
+| `reintegration_memory_mb` | 500 MB | limit for the kept clouds. Above it, the frames that moved least are dropped first (spacing 2 cm · 1°, then doubled), so everything walked past stays |
+| `base_frame` | `base_footprint` | the frame whose poses `map_path_topic` carries (the `tracking_frame` of srf-cartographer) |
+| `mesher` | `surface_nets` | how the mesh is built: `surface_nets` (one vertex per voxel cube, smooth, fewer triangles) or `marching_cubes` (a vertex on every crossing edge, follows edges exactly) — `SurfaceMesher` subclasses in `surface_mesher.hpp` |
+| `fill_holes` | `none` | holes in the mesh (`mesh_topic` and mesh listener), as text (quote it in yaml): `"none"` = only what was seen; `"0.15"` = fill holes up to 15 cm in **diameter** (Open3D's `hole_size` is a radius); `"full"` = everything hidden inside the room is covered: the boundary of the space the camera saw to be empty (Curless & Levoy 1996), so passages and doorways stay open; columns never seen are covered at the height of the floor and desks around them. A ceiling that was not seen and the outside of the walls get no faces, so the room stays visible from above. It takes seconds for a whole room (about 5 s for 11 × 17 m at 3 cm on a busy PC), and is made anew each time. Display only: the surface topic, objects and floor never contain filled area. `stats()` has the filled triangles and area, `TsdfMesh::filled` tells which triangles. Applies from the next mesh, the map stays |
 | `smooth` | 10 | Taubin smoothing passes on the surface (0 = raw voxels). Floor height and tilt, object box heights, the surface topic and the mesh all come from the smoothed surface |
 | `smooth_lambda` | 0.5 | how far each point moves toward its neighbors' mean per pass (0 ~ 1) |
 | `smooth_mu` | -0.53 | the push back after each pull (-1 ~ 0); keep \|μ\| slightly above λ so the surface does not shrink |
 
+**Why these three defaults** (2026-12-23, one lap of a simulated 11 × 17 m classroom with D435 noise fitted to a real unit, true poses, 3 cm voxels, two rooms not used for tuning): mesh within 2 cm of the true surface 63 → 97 %, mesh F-score at 2 cm 65 → 80 and at 5 cm 80 → 89. With `occluded_clear_m` 1.5 → 0 as well it is 88 and 95: clearing behind what is seen again also clears real surfaces. Use 0 to scan a still room and turn it on where things move. A removed object is gone at 0 too once the camera sees through its place, but if a moved object covers the old place, the old surface stays inside it. Close up at 1 cm (four objects, four runs): all are still found with the same 6 mm size error, and false objects drop from 260 to 189.
+
 Topic, frame and path parameters are read-only (ROS 2 `read_only`): `<node>/set_parameters` rejects them, they are fixed when the node starts. Every other parameter takes effect as soon as it is set.
 
-**Mesh listener.** `set_mesh_listener(MeshListener)` takes an in-process callback, not a topic (there is no mesh message type yet). It gets the TSDF surface mesh (vertex positions, normals, camera colors, triangles: `TsdfMesh`) after every integrated cloud, built with the `mesher` method on the smoothed surface. Nothing is meshed while no listener is set; `set_mesh_listener(nullptr)` removes it.
+**Mesh.** Built with the `mesher` method and smoothed, on its own thread and at most once a second, from a copy of the voxels: integrating and publishing the surface go on meanwhile. Only the blocks that changed and those around them are redone (the surface points too), so at 3 cm voxels the mesh is usually 0.2–0.8 s behind the camera (11 × 17 m room, busy PC). At 1.5 cm it does not keep up in a room that size: 0.2–2 s for the first minute, then about 10 s; `fill_holes: "full"` and the mesh listener always get a whole pass. Other processes take `mesh_topic`; in the same process `set_mesh_listener(MeshListener)` gets the whole `TsdfMesh` (vertex positions, normals, camera colors, triangles) every time. Nothing is meshed while nobody listens or subscribes; `set_mesh_listener(nullptr)` removes it.
 
-Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `max_range_m`, `clear_range_m`, `occluded_clear_m`) rebuilds the map from scratch. Integration runs on the node's own worker thread, so the executor is never blocked; when it falls behind, the newest cloud wins. `stats()` returns the device in use (e.g. `"mps: Apple M1 Max"`), TSDF blocks, surface voxels, objects, integrated clouds, body shapes, the body points dropped from the last cloud, mesh triangles, floor cells with the highest and lowest floor height, and the last `floor_fit` correction (height change, tilt, frames without one).
+Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `decay_half_life`, `depth_noise`, `min_weight`, `min_view_angle_deg`, `weight_by_range`, `max_range_m`, `clear_range_m`, `occluded_clear_m`) rebuilds the map from scratch. `points` and the TSDF each run on the node's own thread, so the executor is never blocked and `points` keeps coming at `integrate_period` while the TSDF is busy. Integrating a cloud takes a few ms, but the surface (extraction, smoothing, objects) about 1 s once a room is mapped: while clouds are waiting, or the last surface took longer than `integrate_period`, the node only integrates them and publishes the surface every 2 × the time the last one took, at least 1 s apart (cloud time), so surfaces take at most half of the time. When clouds stop for 1 s, the surface is published once more with everything integrated. Up to 25 clouds wait; beyond that the oldest is dropped. The clouds lost this way are in `stats()` and, once a second, on `diagnostics` (`points_skipped`, `tsdf_skipped`), together with `device`, `blocks`, `surface`, `integrate_ms`, `surface_ms`, `history_shots`, `history_mb`, `reintegrating`, `reintegrations`, `reintegration_s`, `mesh_busy`, `mesh_stamp` (cloud time of the last mesh), `mesh_ms`, `mesh_triangles` and `mesh_filled_triangles`. `wait_points(seconds)` waits until every received cloud is out on `points` — replays call it before the next cloud. `stats()` returns the device in use (e.g. `"mps: Apple M1 Max"`), TSDF blocks, surface voxels, objects, integrated clouds, body shapes, the body points dropped from the last cloud, mesh triangles, floor cells with the highest and lowest floor height, and the last `floor_fit` correction (height change, tilt, frames without one).
 
 ```cpp
 #include "srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp"
@@ -78,15 +88,17 @@ Changing a TSDF value (`device`, `voxel_size`, `truncation`, `max_weight`, `deca
 srf_engine::App app([](srf_engine::Context& context) {
   std::vector<std::unique_ptr<srf_engine::Node>> nodes;
   nodes.push_back(std::make_unique<srf_point_cloud_reconstruction::PointCloudReconstructionNode>(
-      context, "point_cloud_reconstruction", std::map<std::string, srf_engine::ParamValue>{{"package_path", std::string("/path/to/description")}}));
+      context, "point_cloud_reconstruction"));
   return nodes;
-}, network);
+}, options);  // options.packages = srf_engine::AppConfig::load("configs/app.yaml").packages() — for package:// meshes
 ```
 
 ## Loaded maps, SLAM state and lidar clearing
 
 - **Loaded 3D map** (`loaded_surface_topic`): on arrival the current map is emptied and this surface becomes the base. `map_surface` carries the newly built surface plus the loaded points in voxels it does not cover; loaded points have 1 in the top byte of `rgb`. Floor, objects and mesh come from the newly built surface only.
 - **SLAM state** (`slam_status_topic`): every change of value empties the map. While it is `idle`, nothing is integrated and the loaded surface is not published either.
+- **Loop closures** (`map_path_topic`, `nav_msgs/Path`): when SLAM corrects the poses it passed through, everything built before with the old poses is off (double walls). The node keeps each integrated cloud reduced to one point per viewing direction (6 bytes per measurement, about 120 KB per D435 frame) with its odom poses. When a path arrives and any frame moved by more than 1 cm or 0.3°, it builds a second map from the start with the corrected poses, in between the new clouds, and swaps it in when done; until then the old map stays on screen. A loop that closes meanwhile is handled after that. Frames between keyframes follow the two around them. Not kept: `clear_cloud_topic` clouds (what only the lidar cleared can come back). `reset`, a new map and a loaded map empty the store.
+- **Reset**: service `<node>/reset` (`std_srvs/Trigger`) empties the map.
 - **Lidar clearing** (`clear_cloud_topic`): the cloud is split into the six faces of a cube and only voxels the rays passed through are updated. No voxels or surface are created, and it acts only once the camera has built a map. One cloud per `integrate_period`. Black or transparent surfaces can look like "nothing hit".
 
 ## Pieces you can use without the node
@@ -100,7 +112,7 @@ All pure computation (no node, no threads):
 
 ## Build
 
-Put srf-engine and srf-tf next to this repo (or pass `-DSRF_ENGINE_DIR=` / `-DSRF_TF_DIR=`; without either they are fetched from GitHub once). OpenCL is optional: without it the TSDF runs on the cpu only (CMake prints which).
+Put srf-engine and srf-tf next to this repo (or pass `-DSRF_ENGINE_DIR=` / `-DSRF_TF_DIR=`; without either they are fetched from GitHub once). OpenCL is optional: without it the TSDF runs on the cpu only (CMake prints which). The GPU device is picked by srf-engine (`srf_engine/compute/opencl_device.hpp`, `SRF_ENGINE_HAS_OPENCL`).
 
 ```bash
 git clone https://github.com/dooboostore-robotics/srf-engine.git

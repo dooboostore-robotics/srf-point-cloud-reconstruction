@@ -45,7 +45,9 @@ void update_voxel(float* v, float cx, float cy, float cz, const TsdfFrame& f) {
   const float noise = f.depth_noise * measured * measured;
   // 다시 본 화각: 이웃 측정 9 개 모두의 표면보다 확실히 뒤 (occluded_clear 안) 인 칸은 지우고 새로 쌓는다 — 옮긴 물체 속에 갇힌 옛 표면.
   //   9 개 모두를 보는 까닭: 물체 테두리 옆 칸 (뒤 배경) 은 이웃 일부만 앞 표면이라 지우지 않는다
-  if (f.occluded_clear > 0.0F && !f.clear_only && count == 9) {
+  // 표면 근처인가는 광선 거리로만 재면 안 된다: 비스듬히 본 바닥 · 책상은 표면에서 한 칸 앞뒤도 광선으로는 truncation 을 넘어, 비거나 지워졌다 (메시는 모서리 칸 8 개가 다 있어야 한다)
+  const bool close = !f.clear_only && best2 < f.truncation * f.truncation;
+  if (f.occluded_clear > 0.0F && !f.clear_only && count == 9 && !close) {
     const float behind = distance - farthest;
     if (behind > f.truncation + 3.0F * noise && behind <= f.occluded_clear) {
       std::memset(v, 0, sizeof(float) * kVoxelFloats);
@@ -53,26 +55,29 @@ void update_voxel(float* v, float cx, float cy, float cz, const TsdfFrame& f) {
     }
   }
   const float gap = measured - distance;  // 이 방향 가장 가까운 측정 표면이 칸보다 이만큼 너머 (+) · 앞 (−)
-  if (gap < -f.truncation) return;        // 표면 뒤 (가려졌다): 모른다
+  if (gap < -f.truncation && !close) return;        // 표면 뒤 (가려졌다): 모른다
   if (f.clear_only && gap <= f.truncation + 3.0F * noise) return;  // 비우기만 하는 장: 표면 근처는 색 있는 장 (카메라) 몫
   float& weight = v[1];
   float observation = f.truncation;  // 확실히 앞 (비었다)
-  float euclid = std::numeric_limits<float>::infinity();
-  if (gap <= f.truncation + 3.0F * noise) {
+  float euclid = std::numeric_limits<float>::infinity(), trust = 1.0F;
+  if (close || gap <= f.truncation + 3.0F * noise) {
     // 표면 근처: 광선 방향 거리가 아니라 가장 가까운 측정점까지의 거리 (비스듬히 본 바닥에서 광선 거리는 몇 배로 커진다). 부호는 광선 앞뒤
-    euclid = std::sqrt(best2);
+    euclid = std::sqrt(best2), trust = f.weight[own];
     observation = std::clamp(distance < f.nearest[own] ? euclid : -euclid, -f.truncation, f.truncation);
   } else if (weight <= 0.0F) {
     return;  // 표면이 있던 적 없는 빈 곳: 비워 둔다
   }
-  v[0] = (v[0] * weight + observation) / (weight + 1.0F);
-  weight = std::min(weight + 1.0F, f.max_weight);
+  v[0] = (v[0] * weight + observation * trust) / (weight + trust);
+  weight = std::min(weight + trust, f.max_weight);
   // 모습 (자리 · 색): 측정점이 잡음 안 (칸 3/4 · σ 중 큰 것) 이면 그 점으로 평균, 확실히 앞 (칸 1.5 개 · 3σ 중 큰 것 넘게) 이면 빨리 잊는다
   if (euclid < std::max(0.75F * f.voxel_size, noise)) {  // 표면으로 보이는 띠 (칸 3/4) 와 같게 — 면이 칸 경계에 걸려도 한 칸은 잡는다
     const float k = v[8];
+    const float* color = &f.color[own * 3];
+    const float share = k <= 0.0F ? 1.0F : trust / std::min(weight, kAppearanceWeight + 1.0F), color_share = v[5] < 0.0F ? 1.0F : share;  // 색을 모르던 칸은 처음 온 색이 그대로 된다
     for (int i = 0; i < 3; ++i) {
-      v[2 + i] = (v[2 + i] * k + f.point[own * 3 + static_cast<std::size_t>(i)]) / (k + 1.0F);
-      v[5 + i] = (v[5 + i] * k + f.color[own * 3 + static_cast<std::size_t>(i)]) / (k + 1.0F);
+      v[2 + i] += share * (f.point[own * 3 + static_cast<std::size_t>(i)] - v[2 + i]);
+      if (color[0] >= 0.0F) v[5 + i] += color_share * (color[i] - v[5 + i]);
+      else if (k <= 0.0F) v[5 + i] = kNoColor;  // 색 없는 점: 이미 본 색은 건드리지 않는다
     }
     v[8] = std::min(k + 1.0F, std::min(f.max_weight, kAppearanceWeight));
   } else if (observation > std::max(1.5F * f.voxel_size, 3.0F * noise)) {
@@ -133,8 +138,7 @@ class CpuBackend final : public TsdfBackend {
         const float* v = voxel(slot, k);
         if (v[1] < min_weight || v[8] < kShowSamples || std::abs(v[0]) >= band) continue;
         out.positions.push_back({v[2], v[3], v[4]});
-        out.colors.push_back({static_cast<std::uint8_t>(std::clamp(v[5], 0.0F, 255.0F)), static_cast<std::uint8_t>(std::clamp(v[6], 0.0F, 255.0F)),
-                              static_cast<std::uint8_t>(std::clamp(v[7], 0.0F, 255.0F))});
+        out.colors.push_back(shown_color(v + 5));
       }
     return out;
   }

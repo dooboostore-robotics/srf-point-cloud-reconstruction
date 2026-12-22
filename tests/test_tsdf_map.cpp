@@ -1,12 +1,15 @@
 // TsdfMap: a box in front of a wall becomes surface, and disappears once the camera sees the wall through where it was
 #include <array>
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "test_framework.hpp"
 #include "srf_engine/math.hpp"
+#include "srf_point_cloud_reconstruction/surface_cache.hpp"
 #include "srf_point_cloud_reconstruction/surface_mesher.hpp"
 #include "srf_point_cloud_reconstruction/tsdf_map.hpp"
 
@@ -263,6 +266,39 @@ SRF_TEST(tsdf_map_keeps_surfaces_under_pose_jitter) {
 }
 
 // The GPU (OpenCL) runs the same per-voxel formula as the CPU: same surface (within float rounding). Skipped without a GPU
+// Points without colour (rgb 0, pointcloud.allow_no_texture_points) build the wall but leave its colour alone; never coloured = grey, and the first colour replaces the grey
+SRF_TEST(tsdf_map_points_without_colour_only_build_the_shape) {
+  using Color = std::array<std::uint8_t, 3>;
+  const auto wall = scene(false);
+  const std::vector<Color> none(wall.size(), Color{0, 0, 0}), red(wall.size(), Color{200, 40, 20});
+  for (const char* device : {"cpu", "auto"}) {
+    srf_point_cloud_reconstruction::TsdfOptions options;
+    options.device = device;
+    const srf_engine::msgs::Transform camera;
+    const auto only = [&](const srf_point_cloud_reconstruction::TsdfMap& map, const Color& want) {
+      const auto surface = map.surface();
+      const auto nets = map.mesh(), cubes = map.mesh(srf_point_cloud_reconstruction::MarchingCubesMesher{});
+      CHECK(surface.colors.size() > 1000 && nets.colors.size() > 1000 && cubes.colors.size() > 1000);
+      std::size_t other = 0;
+      for (const auto* colors : {&surface.colors, &nets.colors, &cubes.colors})
+        for (const auto& c : *colors)
+          for (std::size_t k = 0; k < 3; ++k) other += std::abs(int{c[k]} - int{want[k]}) > 1 ? 1 : 0;
+      CHECK_EQ(std::size_t{0}, other);
+    };
+    srf_point_cloud_reconstruction::TsdfMap map(options);
+    int frame = 0;
+    const auto look = [&](const std::vector<Color>& colors) {
+      for (int i = 0; i < 6; ++i) map.integrate(wall, colors, camera, 0.2 * frame++);
+    };
+    look(none);
+    only(map, {160, 160, 160});
+    map.integrate(wall, red, camera, 0.2 * frame++);
+    only(map, red[0]);
+    look(none);
+    only(map, red[0]);
+  }
+}
+
 SRF_TEST(tsdf_map_gpu_matches_cpu) {
   srf_point_cloud_reconstruction::TsdfOptions cpu_options, gpu_options;
   cpu_options.device = "cpu";
@@ -366,6 +402,111 @@ SRF_TEST(tsdf_map_smooth_mesh_flattens_bumps_without_shrinking) {  // a noisy 1 
   CHECK(spread() < before / 3.0);                                                       // bumps smoothed out
   CHECK(std::abs(mesh.positions[static_cast<std::size_t>(side * side - 1)][0] - 0.39) < 0.01);  // corner stays (no shrink)
   CHECK(mesh.normals[static_cast<std::size_t>(side * 20 + 20)][2] > 0.99);              // normal still up
+}
+
+SRF_TEST(tsdf_map_fill_holes_closes_only_small_holes) {  // a 1 cm grid with a 4 cm and a 20 cm hole and a loose patch: only the small hole closes
+  srf_point_cloud_reconstruction::TsdfMesh mesh;
+  const int side = 60;
+  for (int y = 0; y < side; ++y)
+    for (int x = 0; x < side; ++x) mesh.positions.push_back({x * 0.01F, y * 0.01F, 0.5F}), mesh.normals.push_back({0, 0, 1}), mesh.colors.push_back({128, 128, 128});
+  const auto open = [](int x, int y) { return (x >= 5 && x < 9 && y >= 5 && y < 9) || (x >= 25 && x < 45 && y >= 25 && y < 45) || x == 50; };  // x == 50: a strip that leaves the patch x 51..59 loose
+  for (int y = 0; y + 1 < side; ++y)
+    for (int x = 0; x + 1 < side; ++x) {
+      if (open(x, y) || (x > 50 && y > 3)) continue;  // the loose patch is 8 x 4 cm: its outline is small, yet not a hole
+      const auto i = static_cast<std::uint32_t>(y * side + x);
+      mesh.triangles.push_back({i, i + 1, i + side + 1}), mesh.triangles.push_back({i, i + side + 1, i + side});
+    }
+  const std::size_t seen = mesh.triangles.size();
+  auto off = mesh;
+  srf_point_cloud_reconstruction::fill_holes(off, 0.0);
+  CHECK_EQ(seen, off.triangles.size());
+  srf_point_cloud_reconstruction::fill_holes(mesh, 0.10);
+  CHECK_EQ(std::size_t{14}, mesh.filled);  // 16 edges around the 4 x 4 cm hole → 14 triangles
+  CHECK_EQ(seen + 14, mesh.triangles.size());
+  double area = 0.0;
+  for (std::size_t t = seen; t < mesh.triangles.size(); ++t) {
+    const auto &a = mesh.positions[mesh.triangles[t][0]], &b = mesh.positions[mesh.triangles[t][1]], &c = mesh.positions[mesh.triangles[t][2]];
+    const double up = (double{b[0]} - a[0]) * (double{c[1]} - a[1]) - (double{b[1]} - a[1]) * (double{c[0]} - a[0]);
+    CHECK(up >= -1e-9);  // same side as the surface around it
+    area += up / 2.0;
+  }
+  CHECK(std::abs(area - 0.0016) < 1e-5);
+}
+
+SRF_TEST(tsdf_map_closed_mesh_covers_what_is_hidden_but_not_the_ceiling) {  // a crate on a floor seen from above and in front: the floor behind it is covered, seen space stays empty, no lid over the room
+  namespace math = srf_engine::math;
+  srf_point_cloud_reconstruction::TsdfOptions options;
+  options.device = "cpu", options.voxel_size = 0.02, options.truncation = 0.06;
+  srf_point_cloud_reconstruction::TsdfMap map(options);
+  srf_engine::msgs::Transform camera;  // 1.2 m high, 35 deg down, looking along +x
+  camera.translation = {0.0, 0.0, 1.2};
+  camera.rotation = math::multiply(math::from_rpy(0.0, 35.0 * M_PI / 180.0, 0.0), math::from_rpy(-M_PI / 2, 0.0, -M_PI / 2));
+  std::vector<std::array<float, 3>> points;
+  for (double v = -0.5; v <= 0.5; v += 0.005)
+    for (double u = -0.6; u <= 0.6; u += 0.005) {
+      const auto d = math::rotate(camera.rotation, {u, v, 1.0});
+      double z = d.z < -1e-6 ? 1.2 / -d.z : 1e9;  // floor
+      if (const double top = 0.8 / -d.z; d.z < 0.0 && std::abs(d.x * top - 1.4) < 0.2 && std::abs(d.y * top) < 0.2) z = std::min(z, top);  // crate 0.4 m high, x 1.2 ~ 1.6
+      if (const double front = 1.2 / d.x; d.x > 0.0 && std::abs(d.y * front) < 0.2 && 1.2 + d.z * front > 0.0 && 1.2 + d.z * front < 0.4) z = std::min(z, front);
+      if (z < 3.5) points.push_back({static_cast<float>(u * z), static_cast<float>(v * z), static_cast<float>(z)});
+    }
+  const std::vector<std::array<std::uint8_t, 3>> colors(points.size(), std::array<std::uint8_t, 3>{200, 40, 40});
+  CHECK(map.closed_mesh().triangles.empty());  // free space is not kept unless asked
+  map.carve_free_space(true);
+  for (int i = 0; i < 5; ++i) map.integrate(points, colors, camera, i * 0.2);
+  const auto mesh = map.closed_mesh(), open = map.mesh();
+  CHECK(mesh.filled > 0 && mesh.filled < mesh.triangles.size());
+  const auto covers = [](const srf_point_cloud_reconstruction::TsdfMesh& m, float x) {  // something to stand on at (x, 0): an upward triangle over that point
+    for (const auto& t : m.triangles) {
+      const auto &a = m.positions[t[0]], &b = m.positions[t[1]], &c = m.positions[t[2]];
+      const auto side = [x](const std::array<float, 3>& p, const std::array<float, 3>& q) { return (q[0] - p[0]) * (0.0F - p[1]) - (q[1] - p[1]) * (x - p[0]); };
+      if (side(a, b) >= 0.0F && side(b, c) >= 0.0F && side(c, a) >= 0.0F && side(a, b) + side(b, c) + side(c, a) > 0.0F) return true;
+    }
+    return false;
+  };
+  CHECK(!covers(open, 1.9F));  // the shadow of the crate
+  for (const float x : {0.9F, 1.05F, 1.3F, 1.5F, 1.7F, 1.9F, 2.1F, 2.6F}) CHECK(covers(mesh, x));
+  for (const auto& t : mesh.triangles) {
+    const auto &a = mesh.positions[t[0]], &b = mesh.positions[t[1]], &c = mesh.positions[t[2]];
+    const float up = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    CHECK(!(up < -1e-5F && a[2] > 0.5F));  // no lid
+    CHECK(a[2] < 0.5F);                    // nothing invented in the seen air above the crate
+  }
+  for (const auto& t : mesh.triangles) CHECK(mesh.colors[t[0]][0] > 150 && mesh.colors[t[0]][1] < 90);  // filled area takes the colour around it
+}
+
+SRF_TEST(surface_cache_redoes_only_what_changed_and_gets_the_same_surface) {  // walking past a wavy wall: blocks out of view are kept, the result is what a full pass gives
+  srf_point_cloud_reconstruction::TsdfOptions options;
+  options.device = "cpu", options.voxel_size = 0.02, options.truncation = 0.06;
+  srf_point_cloud_reconstruction::TsdfMap map(options);
+  srf_point_cloud_reconstruction::SurfaceCache cache;
+  std::vector<std::array<float, 3>> points;
+  for (int k = 0; k < 24; ++k) {
+    srf_engine::msgs::Transform camera;
+    camera.translation.x = 0.25 * k;
+    points.clear();
+    for (double v = -0.5; v <= 0.5; v += 0.006)
+      for (double u = -0.5; u <= 0.5; u += 0.006) {
+        const double z = 1.2 + 0.03 * std::sin(5.0 * (u * 1.2 + camera.translation.x)) + ((k + static_cast<int>(u * 100) * 7) % 5) * 0.001;
+        points.push_back({static_cast<float>(u * z), static_cast<float>(v * z), static_cast<float>(z)});
+      }
+    map.integrate(points, {}, camera, k * 0.2);
+    if (k % 3 != 2) continue;
+    const auto revision = map.revision();
+    auto part = cache.update(map, 10, 0.5, -0.53);
+    auto full = map.surface();
+    srf_point_cloud_reconstruction::smooth_surface(full, options.voxel_size, 10);
+    CHECK_EQ(full.positions.size(), part.positions.size());
+    CHECK(map.changed_since(revision).empty());
+    if (k > 12) CHECK(map.changed_since(revision - 3).size() * 4 < map.blocks() * 3);  // most of the wall was left alone
+    std::sort(part.positions.begin(), part.positions.end()), std::sort(full.positions.begin(), full.positions.end());
+    double worst = 0.0;
+    std::map<std::array<long, 3>, int> cells;  // same points within a millimetre, whatever their order
+    for (const auto& p : full.positions)
+      for (int d = 0; d < 27; ++d) ++cells[{std::lround(p[0] * 1000) + d % 3 - 1, std::lround(p[1] * 1000) + d / 3 % 3 - 1, std::lround(p[2] * 1000) + d / 9 - 1}];
+    for (const auto& p : part.positions) worst += cells.count({std::lround(p[0] * 1000), std::lround(p[1] * 1000), std::lround(p[2] * 1000)}) == 0;
+    CHECK_EQ(0.0, worst);
+  }
 }
 
 SRF_TEST(tsdf_map_both_meshers_put_the_wall_facing_the_camera) {  // surface nets and marching cubes: same wall, same facing, marching cubes welds shared edges

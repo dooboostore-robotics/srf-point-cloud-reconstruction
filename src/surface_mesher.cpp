@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
+
+#include "tsdf_backend.hpp"
 
 namespace srf_point_cloud_reconstruction {
 namespace {
@@ -59,6 +62,104 @@ void recompute_normals(TsdfMesh& mesh) {
   }
 }
 
+namespace {
+
+using V3 = std::array<double, 3>;
+V3 cross_of(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
+  const V3 u{double{b[0]} - a[0], double{b[1]} - a[1], double{b[2]} - a[2]}, v{double{c[0]} - a[0], double{c[1]} - a[1], double{c[2]} - a[2]};
+  return {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+}
+double area_of(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
+  const auto n = cross_of(a, b, c);
+  return std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 2.0;
+}
+
+// 고리 하나를 넓이가 가장 작은 삼각형들로 (Barequet & Sharir 1995 — MeshLab · CGAL 의 구멍 메우기와 같은 바탕)
+void triangulate_loop(TsdfMesh& mesh, const std::vector<std::uint32_t>& loop) {
+  const std::size_t n = loop.size();
+  std::vector<double> cost(n * n, 0.0);
+  std::vector<std::size_t> split(n * n, 0);
+  const auto at = [&](std::size_t i) -> const std::array<float, 3>& { return mesh.positions[loop[i]]; };
+  for (std::size_t span = 2; span < n; ++span)
+    for (std::size_t i = 0; i + span < n; ++i) {
+      const std::size_t j = i + span;
+      double best = std::numeric_limits<double>::infinity();
+      for (std::size_t k = i + 1; k < j; ++k)
+        if (const double c = cost[i * n + k] + cost[k * n + j] + area_of(at(i), at(k), at(j)); c < best) best = c, split[i * n + j] = k;
+      cost[i * n + j] = best;
+    }
+  std::vector<std::pair<std::size_t, std::size_t>> todo{{0, n - 1}};
+  while (!todo.empty()) {
+    const auto [i, j] = todo.back();
+    todo.pop_back();
+    if (j < i + 2) continue;
+    const std::size_t k = split[i * n + j];
+    mesh.triangles.push_back({loop[i], loop[k], loop[j]});
+    ++mesh.filled;
+    todo.emplace_back(i, k), todo.emplace_back(k, j);
+  }
+}
+
+}  // namespace
+
+void fill_holes(TsdfMesh& mesh, double diameter) {
+  if (diameter <= 0.0) return;
+  constexpr std::size_t kMaxLoop = 1000;  // shortcut: 모서리가 이보다 많은 고리는 둔다 (넓이 최소 나누기가 n³), 더 큰 구멍을 덮게 되면 귀 자르기로
+  // 1) 경계 모서리: 한 삼각형만 쓰는 것, 그 삼각형이 도는 방향으로
+  std::vector<std::array<std::uint32_t, 3>> edges;  // 작은 번호 · 큰 번호 · 앞에서 뒤로 (0) / 거꾸로 (1)
+  edges.reserve(mesh.triangles.size() * 3);
+  for (const auto& t : mesh.triangles)
+    for (std::size_t k = 0; k < 3; ++k) {
+      const auto a = t[k], b = t[(k + 1) % 3];
+      edges.push_back({std::min(a, b), std::max(a, b), a < b ? 0U : 1U});
+    }
+  std::sort(edges.begin(), edges.end());
+  std::unordered_multimap<std::uint32_t, std::uint32_t> next;
+  for (std::size_t i = 0, j = 0; i < edges.size(); i = j) {
+    for (j = i + 1; j < edges.size() && edges[j][0] == edges[i][0] && edges[j][1] == edges[i][1];) ++j;
+    if (j - i == 1) edges[i][2] == 0U ? next.emplace(edges[i][0], edges[i][1]) : next.emplace(edges[i][1], edges[i][0]);
+  }
+  // 2) 따라가 고리로: 지나온 꼭짓점에 다시 오면 그 사이가 고리 하나 (꼭짓점 하나로 맞닿은 구멍들이 갈린다)
+  std::vector<std::uint32_t> path;
+  std::unordered_map<std::uint32_t, std::size_t> on_path;
+  const auto close = [&](std::vector<std::uint32_t> loop) {
+    if (loop.size() < 3 || loop.size() > kMaxLoop) return;
+    std::array<float, 3> low = mesh.positions[loop[0]], high = low;
+    for (const auto i : loop)
+      for (std::size_t k = 0; k < 3; ++k) low[k] = std::min(low[k], mesh.positions[i][k]), high[k] = std::max(high[k], mesh.positions[i][k]);
+    double radius = 0.0;
+    V3 facing{0, 0, 0}, normal{0, 0, 0};
+    std::reverse(loop.begin(), loop.end());  // 덮는 면은 이웃 삼각형과 반대로 돈다 → 앞면이 같은 쪽
+    for (std::size_t i = 0; i < loop.size(); ++i) {
+      const auto& p = mesh.positions[loop[i]];
+      radius = std::max(radius, std::hypot(p[0] - (low[0] + high[0]) / 2.0, p[1] - (low[1] + high[1]) / 2.0, p[2] - (low[2] + high[2]) / 2.0));
+      const auto c = cross_of(mesh.positions[loop[0]], p, mesh.positions[loop[(i + 1) % loop.size()]]);
+      for (std::size_t k = 0; k < 3; ++k) facing[k] += c[k], normal[k] += mesh.normals[loop[i]][k];
+    }
+    // 둘레 법선과 반대로 도는 고리는 떨어진 조각의 바깥 둘레다: 구멍이 아니다
+    if (2.0 * radius < diameter && facing[0] * normal[0] + facing[1] * normal[1] + facing[2] * normal[2] > 0.0) triangulate_loop(mesh, loop);
+  };
+  while (!next.empty()) {
+    path.assign(1, next.begin()->first);
+    on_path = {{path[0], 0}};
+    while (!path.empty()) {
+      const auto step = next.find(path.back());
+      if (step == next.end()) break;  // 끊긴 경계 (한 모서리를 셋 넘게 쓰는 곳): 고리가 아니다
+      const auto to = step->second;
+      next.erase(step);
+      if (const auto seen = on_path.find(to); seen != on_path.end()) {
+        const auto from = seen->second;
+        close({path.begin() + static_cast<std::ptrdiff_t>(from), path.end()});
+        for (std::size_t i = from + 1; i < path.size(); ++i) on_path.erase(path[i]);
+        path.resize(from + 1);
+        continue;
+      }
+      on_path.emplace(to, path.size());
+      path.push_back(to);
+    }
+  }
+}
+
 // 표면 메시 (surface nets): 꼭짓점 = 거리 부호가 바뀌는 칸 정육면체 (이웃 칸 8 개 중심) 마다 하나 — 0 을 지나는 모서리 자리의 평균.
 //   이웃 칸 사이 부호가 바뀌면 그 모서리를 둘러싼 정육면체 4 개의 꼭짓점을 네모 (삼각형 둘) 로
 TsdfMesh SurfaceNetsMesher::extract(const TsdfVoxels& voxels) const {
@@ -101,7 +202,8 @@ TsdfMesh SurfaceNetsMesher::extract(const TsdfVoxels& voxels) const {
           pz += static_cast<float>((i >> 2) & 1) + (axis == 2 ? t : 0.0F);
           ++crossings;
         }
-      for (const float* v : c) {  // 색: 모습 가중치로 (꿰뚫어 본 칸의 옛 색은 덜)
+      for (const float* v : c) {  // 색: 모습 가중치로 (꿰뚫어 본 칸의 옛 색은 덜). 색을 모르는 칸은 뺀다
+        if (v[5] < 0.0F) continue;
         r += v[5] * v[8], g += v[6] * v[8], bl += v[7] * v[8], w += v[8];
       }
       float gx = 0, gy = 0, gz = 0;  // 거리 기울기 = 빈 쪽 (카메라 쪽)
@@ -115,8 +217,8 @@ TsdfMesh SurfaceNetsMesher::extract(const TsdfVoxels& voxels) const {
                                (static_cast<float>(y) + 0.5F + py / static_cast<float>(crossings)) * size,
                                (static_cast<float>(z) + 0.5F + pz / static_cast<float>(crossings)) * size});
       out.normals.push_back(n > 0.0F ? std::array<float, 3>{gx / n, gy / n, gz / n} : std::array<float, 3>{0, 0, 1});
-      const auto byte = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0F, 255.0F)); };
-      out.colors.push_back(w > 0.0F ? std::array<std::uint8_t, 3>{byte(r / w), byte(g / w), byte(bl / w)} : std::array<std::uint8_t, 3>{128, 128, 128});
+      const std::array<float, 3> color = w > 0.0F ? std::array<float, 3>{r / w, g / w, bl / w} : std::array<float, 3>{tsdf::kNoColor, 0.0F, 0.0F};
+      out.colors.push_back(tsdf::shown_color(color.data()));
     }
   // 2) 삼각형: 이웃 칸 사이 (축 하나) 부호가 바뀌면 그 모서리를 둘러싼 정육면체 4 개의 꼭짓점을 네모로
   for (std::size_t b = 0; b < voxels.blocks.size(); ++b)
@@ -210,12 +312,12 @@ TsdfMesh MarchingCubesMesher::extract(const TsdfVoxels& voxels) const {
         const float t = va[0] / (va[0] - vb[0]);
         std::array<float, 3> p{(static_cast<float>(ax) + 0.5F) * size, (static_cast<float>(ay) + 0.5F) * size, (static_cast<float>(az) + 0.5F) * size};
         p[static_cast<std::size_t>(axis)] += t * size;
-        const auto mix = [&](int i) { return static_cast<std::uint8_t>(std::clamp(va[i] + t * (vb[i] - va[i]), 0.0F, 255.0F)); };
+        const std::array<float, 3> mixed{va[5] + t * (vb[5] - va[5]), va[6] + t * (vb[6] - va[6]), va[7] + t * (vb[7] - va[7])};
         vertex_of[key] = static_cast<std::uint32_t>(out.positions.size());
         vertex[static_cast<std::size_t>(e)] = static_cast<std::int64_t>(out.positions.size());
         out.positions.push_back(p);
         out.normals.push_back({0, 0, 1});
-        out.colors.push_back({mix(5), mix(6), mix(7)});
+        out.colors.push_back(tsdf::shown_color(va[5] < 0.0F ? vb + 5 : vb[5] < 0.0F ? va + 5 : mixed.data()));  // 한쪽만 색을 알면 그 색
       }
       // 면마다 선분 → 모서리 이웃 (모서리마다 둘)
       std::array<std::array<int, 2>, 12> link{};

@@ -4,6 +4,7 @@
 //   칸 값은 블록 (8x8x8) 마다 슬롯 하나, 슬롯 안 칸마다 float 9 개: sdf · weight · 표면 자리 xyz · 색 rgb · 모습 가중치.
 //   장마다 CPU 가 방향별 측정 격자 (TsdfFrame) 와 시야 안 블록 목록을 만들고, 장치가 그 블록의 칸마다 같은 식을 돈다
 //   (tsdf_cpu.cpp 의 update_voxel 과 tsdf_opencl.cpp 의 커널이 같은 식이다 — 하나를 고치면 둘 다).
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -22,6 +23,13 @@ constexpr float kSeenThrough = 0.6F;                     // 꿰뚫어 봤을 때
 constexpr float kShowSamples = 2.0F;                     // 표면으로 보이려면 이만큼 모습 가중치
 constexpr float kAppearanceWeight = 5.0F;                // 모습 (자리 · 색) 가중치 상한 — 거리 (max_weight) 보다 작게: 치운 물체의 색이 몇 장 안에 바뀐다
 
+constexpr float kNoColor = -1.0F;                        // 칸 · 측정의 r 이 음수면 색을 모른다 — 모양만 쌓고, 색이 처음 오면 평균 없이 그 색이 된다
+// 칸의 색 (rgb 셋) 을 내보낼 값으로. 모르는 색은 회색
+inline std::array<std::uint8_t, 3> shown_color(const float* rgb) {
+  const auto byte = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0F, 255.0F)); };
+  return rgb[0] < 0.0F ? std::array<std::uint8_t, 3>{160, 160, 160} : std::array<std::uint8_t, 3>{byte(rgb[0]), byte(rgb[1]), byte(rgb[2])};
+}
+
 // 한 장: 카메라 광학 프레임의 기울기 (x/z, y/z) 격자마다 가장 가까운 측정
 struct TsdfFrame {
   float camera_from_map[12] = {};  // 3x4 행 우선 (회전 | 이동)
@@ -29,7 +37,8 @@ struct TsdfFrame {
   int cols = 0, rows = 0;
   std::vector<float> nearest;  // cols*rows, 측정 거리 (없으면 +inf)
   std::vector<float> point;    // cols*rows*3, 그 측정점 (map 좌표)
-  std::vector<float> color;    // cols*rows*3, 그 색 (0 ~ 255)
+  std::vector<float> color;    // cols*rows*3, 그 색 (0 ~ 255, 모르면 kNoColor)
+  std::vector<float> weight;   // cols*rows, 그 측정의 가중치 (0 ~ 1)
   float voxel_size = 0.01F, truncation = 0.04F, max_weight = 20.0F;
   float depth_noise = 0.005F;  // 1 m 에서 depth 잡음 σ (m) — 거리² 로 커진다
   bool clear_only = false;
@@ -54,7 +63,7 @@ class TsdfBackend {
 
 std::unique_ptr<TsdfBackend> make_cpu_backend();
 
-#ifdef SRF_POINT_CLOUD_RECONSTRUCTION_HAS_OPENCL
+#ifdef SRF_ENGINE_HAS_OPENCL
 // want: auto | cuda | gpu | mps. 고른 것부터 cuda → gpu → mps 순서로 되는 장치를 쓴다 (NVIDIA = cuda, Apple = mps, 다른 GPU = gpu).
 // 하나도 안 되면 nullptr (부른 쪽이 cpu 로). log 에 무엇을 시도했고 왜 넘어갔는지
 std::unique_ptr<TsdfBackend> make_opencl_backend(const std::string& want, std::string& log);

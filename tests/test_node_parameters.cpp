@@ -31,6 +31,21 @@ SRF_TEST(reconstruction_node_tuning_changes_and_wiring_is_read_only) {
   mesher.value.string_value = "nope";  // unknown mesher: the validator rejects it
   response = set(client, "pcr", mesher);
   CHECK(!response.results.empty() && !response.results[0].successful);
+  rcl::Parameter fill = mesher;
+  fill.name = "fill_holes";
+  for (const auto& [text, good] : {std::pair{"0.15", true}, {"full", true}, {"none", true}, {"0", false}, {"-0.1", false}, {"0.15m", false}, {"inf", false}, {"", false}, {"all", false}}) {
+    fill.value.string_value = text;
+    response = set(client, "pcr", fill);
+    CHECK(!response.results.empty() && response.results[0].successful == good);
+  }
+  CHECK_EQ(std::string("none"), node.get_parameter_as<std::string>("fill_holes"));
+  std::string message;  // an unquoted yaml number: the error says how to write it
+  try {
+    srf_point_cloud_reconstruction::PointCloudReconstructionNode wrong(context, "pcr_yaml", {{"device", std::string("cpu")}, {"fill_holes", 0.15}});
+  } catch (const srf_engine::ParameterTypeError& error) {
+    message = error.what();
+  }
+  CHECK(message.find("fill_holes: \"0.15\"") != std::string::npos);
   rcl::Parameter voxel;
   voxel.name = "voxel_size";
   voxel.value.type = static_cast<std::uint8_t>(rcl::ParameterType::Double);

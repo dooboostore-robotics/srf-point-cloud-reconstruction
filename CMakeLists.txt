@@ -45,10 +45,15 @@ option(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS "Build srf_point_cloud_reconst
 add_library(srf_point_cloud_reconstruction STATIC
   src/tsdf_map.cpp
   src/surface_mesher.cpp
+  src/free_space.cpp
+  src/cloud_history.cpp
+  src/surface_cache.cpp
   src/tsdf_cpu.cpp
+  src/tsdf_opencl.cpp  # TSDF on the GPU — compiled only when srf_engine has OpenCL (SRF_ENGINE_HAS_OPENCL; device order cuda → gpu → mps → cpu)
   src/object_boxes.cpp
   src/floor_fit.cpp
   src/nodes/point_cloud_reconstruction_node.cpp
+  src/nodes/point_cloud_concatenate_node.cpp
 )
 add_library(srf_point_cloud_reconstruction::srf_point_cloud_reconstruction ALIAS srf_point_cloud_reconstruction)
 target_include_directories(srf_point_cloud_reconstruction PUBLIC
@@ -57,31 +62,21 @@ target_include_directories(srf_point_cloud_reconstruction PUBLIC
 target_link_libraries(srf_point_cloud_reconstruction PUBLIC srf_engine::srf_engine srf_tf::srf_tf)
 target_compile_options(srf_point_cloud_reconstruction PRIVATE -Wall -Wextra -Wpedantic)
 
-# TSDF on the GPU through OpenCL (NVIDIA = cuda · AMD/Intel = gpu · Apple = mps). Without OpenCL: cpu only
-find_package(OpenCL QUIET)
-if(OpenCL_FOUND)
-  target_sources(srf_point_cloud_reconstruction PRIVATE src/tsdf_opencl.cpp)
-  target_link_libraries(srf_point_cloud_reconstruction PRIVATE OpenCL::OpenCL)
-  target_compile_definitions(srf_point_cloud_reconstruction PRIVATE SRF_POINT_CLOUD_RECONSTRUCTION_HAS_OPENCL=1)
-  message(STATUS "srf_point_cloud_reconstruction: OpenCL found — TSDF device auto = cuda → gpu → mps → cpu")
-else()
-  message(STATUS "srf_point_cloud_reconstruction: no OpenCL — TSDF on cpu only")
-endif()
-
 if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
   get_target_property(SRF_ENGINE_SOURCE_DIR srf_engine SOURCE_DIR)  # the engine's test framework (srf-engine/tests)
   enable_testing()
   add_executable(srf_point_cloud_reconstruction_tests
     tests/test_tsdf_map.cpp
+    tests/test_cloud_history.cpp
+    tests/test_mesh_topic.cpp
     tests/test_object_boxes.cpp
     tests/test_floor_fit.cpp
     tests/test_node_parameters.cpp
+    tests/test_concatenate.cpp
+    tests/test_reconstruction_viewpoints.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_point_cloud_reconstruction_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests src)
   target_link_libraries(srf_point_cloud_reconstruction_tests PRIVATE srf_point_cloud_reconstruction::srf_point_cloud_reconstruction)
-  if(OpenCL_FOUND)  # the cpu / GPU parity test (skipped on machines without a GPU)
-    target_compile_definitions(srf_point_cloud_reconstruction_tests PRIVATE SRF_POINT_CLOUD_RECONSTRUCTION_HAS_OPENCL=1)
-  endif()
   target_compile_options(srf_point_cloud_reconstruction_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_point_cloud_reconstruction_tests COMMAND srf_point_cloud_reconstruction_tests)
 endif()

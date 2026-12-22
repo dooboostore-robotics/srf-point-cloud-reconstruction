@@ -1,13 +1,9 @@
 // TSDF 칸 계산 — OpenCL GPU. 장치 이름은 시뮬레이터 카메라 렌더 (render/gpu_renderer.hpp) 와 같은 규칙:
 //   cuda = NVIDIA GPU (CUDA API 를 쓰는 것이 아니라 NVIDIA 장치를 고른다는 뜻) · gpu = 다른 GPU (AMD · Intel) · mps = Apple GPU
 //   커널 integrate_voxel 은 tsdf_cpu.cpp 의 update_voxel 과 같은 식이다: 하나를 고치면 둘 다.
-#define CL_TARGET_OPENCL_VERSION 120
-#define CL_SILENCE_DEPRECATION
-#ifdef __APPLE__
-#include <OpenCL/opencl.h>
-#else
-#include <CL/cl.h>
-#endif
+// srf_engine 이 OpenCL 을 찾았을 때만 (SRF_ENGINE_HAS_OPENCL) 컴파일된다
+#ifdef SRF_ENGINE_HAS_OPENCL
+#include "srf_engine/compute/opencl_device.hpp"  // CL 헤더 (OpenCL 1.2)
 
 #include <algorithm>
 #include <cstring>
@@ -32,7 +28,7 @@ const char* kKernels = R"CL(
 __kernel void integrate_voxel(__global float* vox, __global const int* slots, __global const int* blocks,
                               __global const float* nearest, __global const float* point, __global const float* color,
                               __global const float* p, const int cols, const int rows, const float trunc, const float maxw,
-                              const float noise) {
+                              const float noise, __global const float* trusts) {
   const int gid = get_global_id(0);
   const int i = gid / BV, k = gid % BV;
   const float size = p[15];
@@ -63,7 +59,8 @@ __kernel void integrate_voxel(__global float* vox, __global const int* slots, __
     }
   if (count < (p[16] > 0.5f ? 1 : 5)) return;  // 비우기만 (라이다): 줄 사이 빈 칸도 이웃 줄의 가장 가까운 측정까지는 비었다
   const float sigma = noise * measured * measured;
-  if (p[17] > 0.0f && p[16] < 0.5f && count == 9) {  // 다시 본 화각: 이웃 9 개 표면 모두보다 확실히 뒤 (p[17] 안) — 갇힌 옛 표면을 지운다 (cpu 와 같다)
+  const bool close = p[16] < 0.5f && best2 < trunc * trunc;  // 가장 가까운 측정점까지로도 표면 근처 (cpu 와 같다)
+  if (p[17] > 0.0f && p[16] < 0.5f && count == 9 && !close) {  // 다시 본 화각: 이웃 9 개 표면 모두보다 확실히 뒤 (p[17] 안) — 갇힌 옛 표면을 지운다 (cpu 와 같다)
     const float behind = distance - farthest;
     if (behind > trunc + 3.0f * sigma && behind <= p[17]) {
       for (int j = 0; j < VF; ++j) v[j] = 0.0f;
@@ -71,24 +68,26 @@ __kernel void integrate_voxel(__global float* vox, __global const int* slots, __
     }
   }
   const float gap = measured - distance;
-  if (gap < -trunc) return;
+  if (gap < -trunc && !close) return;
   if (p[16] > 0.5f && gap <= trunc + 3.0f * sigma) return;  // 비우기만 하는 장 (p[16] = clear_only)
   const float weight = v[1];
   float observation = trunc;
-  float euclid = INFINITY;
-  if (gap <= trunc + 3.0f * sigma) {
-    euclid = sqrt(best2);
+  float euclid = INFINITY, trust = 1.0f;
+  if (close || gap <= trunc + 3.0f * sigma) {
+    euclid = sqrt(best2), trust = trusts[own];
     observation = clamp(distance < nearest[own] ? euclid : -euclid, -trunc, trunc);
   } else if (weight <= 0.0f) {
     return;
   }
-  v[0] = (v[0] * weight + observation) / (weight + 1.0f);
-  v[1] = fmin(weight + 1.0f, maxw);
+  v[0] = (v[0] * weight + observation * trust) / (weight + trust);
+  v[1] = fmin(weight + trust, maxw);
   if (euclid < fmax(0.75f * size, sigma)) {
     const float s = v[8];
+    const float share = s <= 0.0f ? 1.0f : trust / fmin(v[1], APPEARANCE_WEIGHT + 1.0f), color_share = v[5] < 0.0f ? 1.0f : share;  // 색을 모르던 칸 (음수) 은 처음 온 색이 그대로 된다 (cpu 와 같다)
     for (int j = 0; j < 3; ++j) {
-      v[2 + j] = (v[2 + j] * s + point[own * 3 + j]) / (s + 1.0f);
-      v[5 + j] = (v[5 + j] * s + color[own * 3 + j]) / (s + 1.0f);
+      v[2 + j] += share * (point[own * 3 + j] - v[2 + j]);
+      if (color[own * 3] >= 0.0f) v[5 + j] += color_share * (color[own * 3 + j] - v[5 + j]);
+      else if (s <= 0.0f) v[5 + j] = -1.0f;
     }
     v[8] = fmin(s + 1.0f, fmin(maxw, APPEARANCE_WEIGHT));
   } else if (observation > fmax(1.5f * size, 3.0f * sigma)) {
@@ -132,24 +131,6 @@ __kernel void surface_voxels(__global const float* vox, __global const int* slot
 
 void check(cl_int status, const char* what) {
   if (status != CL_SUCCESS) throw std::runtime_error(std::string(what) + " (OpenCL " + std::to_string(status) + ")");
-}
-
-std::string device_text(cl_device_id device, cl_device_info info) {
-  std::size_t size = 0;
-  clGetDeviceInfo(device, info, 0, nullptr, &size);
-  std::string text(size, '\0');
-  clGetDeviceInfo(device, info, size, text.data(), nullptr);
-  while (!text.empty() && text.back() == '\0') text.pop_back();
-  return text;
-}
-
-std::string platform_text(cl_platform_id platform, cl_platform_info info) {
-  std::size_t size = 0;
-  clGetPlatformInfo(platform, info, 0, nullptr, &size);
-  std::string text(size, '\0');
-  clGetPlatformInfo(platform, info, size, text.data(), nullptr);
-  while (!text.empty() && text.back() == '\0') text.pop_back();
-  return text;
 }
 
 class OpenClBackend final : public TsdfBackend {
@@ -218,7 +199,7 @@ class OpenClBackend final : public TsdfBackend {
     std::vector<float> params(frame.camera_from_map, frame.camera_from_map + 12);
     params.insert(params.end(), {frame.u0, frame.v0, frame.step, frame.voxel_size, frame.clear_only ? 1.0F : 0.0F, frame.occluded_clear});
     Buffer list(context_, slots), indices(context_, flat), nearest(context_, frame.nearest), point(context_, frame.point),
-        color(context_, frame.color), p(context_, params);
+        color(context_, frame.color), p(context_, params), weight(context_, frame.weight);
     set(integrate_, 0, voxels_), set(integrate_, 1, list.mem), set(integrate_, 2, indices.mem), set(integrate_, 3, nearest.mem),
         set(integrate_, 4, point.mem), set(integrate_, 5, color.mem), set(integrate_, 6, p.mem);
     check(clSetKernelArg(integrate_, 7, sizeof(int), &frame.cols), "arg cols");
@@ -226,6 +207,7 @@ class OpenClBackend final : public TsdfBackend {
     check(clSetKernelArg(integrate_, 9, sizeof(float), &frame.truncation), "arg trunc");
     check(clSetKernelArg(integrate_, 10, sizeof(float), &frame.max_weight), "arg maxw");
     check(clSetKernelArg(integrate_, 11, sizeof(float), &frame.depth_noise), "arg noise");
+    set(integrate_, 12, weight.mem);
     run(integrate_, slots.size() * kBlockVoxels);
     cl_int status = CL_SUCCESS;
     cl_mem flags = clCreateBuffer(context_, CL_MEM_WRITE_ONLY, slots.size(), nullptr, &status);
@@ -249,10 +231,11 @@ class OpenClBackend final : public TsdfBackend {
     constexpr std::size_t per = static_cast<std::size_t>(kBlockVoxels) * kVoxelFloats;
     out.resize(slots.size() * per);
     if (slots.empty()) return;
-    // shortcut: 맨 끝 슬롯까지 한 번에 읽는다 (빈 슬롯도) — 지도가 커서 느리면 슬롯 목록으로 모으는 커널로
-    std::vector<float> all((static_cast<std::size_t>(*std::max_element(slots.begin(), slots.end())) + 1) * per);
-    check(clEnqueueReadBuffer(queue_, voxels_, CL_TRUE, 0, all.size() * sizeof(float), all.data(), 0, nullptr, nullptr), "read voxels");
-    for (std::size_t i = 0; i < slots.size(); ++i) std::copy_n(all.data() + static_cast<std::size_t>(slots[i]) * per, per, out.data() + i * per);
+    for (std::size_t i = 0, j = 0; i < slots.size(); i = j) {  // 이어진 슬롯끼리 한 번에
+      for (j = i + 1; j < slots.size() && slots[j] == slots[j - 1] + 1;) ++j;
+      check(clEnqueueReadBuffer(queue_, voxels_, CL_FALSE, static_cast<std::size_t>(slots[i]) * per * sizeof(float), (j - i) * per * sizeof(float), out.data() + i * per, 0, nullptr, nullptr), "read voxels");
+    }
+    check(clFinish(queue_), "clFinish");
   }
 
   TsdfSurface surface(const std::vector<int>& slots, const std::vector<std::array<int, 3>>& blocks, float min_weight, float voxel_size) override {
@@ -290,8 +273,7 @@ class OpenClBackend final : public TsdfBackend {
       for (int i = 0; i < found; ++i) {
         const float* s = &data[static_cast<std::size_t>(i) * 6];
         out.positions.push_back({s[0], s[1], s[2]});
-        out.colors.push_back({static_cast<std::uint8_t>(std::clamp(s[3], 0.0F, 255.0F)), static_cast<std::uint8_t>(std::clamp(s[4], 0.0F, 255.0F)),
-                              static_cast<std::uint8_t>(std::clamp(s[5], 0.0F, 255.0F))});
+        out.colors.push_back(shown_color(s + 3));
       }
       break;
     }
@@ -343,47 +325,15 @@ class OpenClBackend final : public TsdfBackend {
 }  // namespace
 
 std::unique_ptr<TsdfBackend> make_opencl_backend(const std::string& want, std::string& log) {
-  // GPU 장치를 종류별로: NVIDIA = cuda, Apple = mps, 나머지 = gpu
-  std::vector<std::pair<std::string, cl_device_id>> found;
-  std::vector<std::string> names;
-  cl_uint platform_count = 0;
-  if (clGetPlatformIDs(0, nullptr, &platform_count) != CL_SUCCESS || platform_count == 0) {
-    log += "OpenCL 플랫폼 없음 · ";
-    return nullptr;
-  }
-  std::vector<cl_platform_id> platforms(platform_count);
-  clGetPlatformIDs(platform_count, platforms.data(), nullptr);
-  for (cl_platform_id platform : platforms) {
-    cl_uint device_count = 0;
-    if (clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 0, nullptr, &device_count) != CL_SUCCESS || device_count == 0) continue;
-    std::vector<cl_device_id> devices(device_count);
-    clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, device_count, devices.data(), nullptr);
-    const std::string platform_name = platform_text(platform, CL_PLATFORM_NAME);
-    for (cl_device_id device : devices) {
-      const std::string vendor = device_text(device, CL_DEVICE_VENDOR);
-      const std::string kind = vendor.find("NVIDIA") != std::string::npos ? "cuda" : platform_name.find("Apple") != std::string::npos ? "mps" : "gpu";
-      found.push_back({kind, device});
-      names.push_back(device_text(device, CL_DEVICE_NAME));
+  for (const auto& device : srf_engine::compute::opencl_devices(want, log)) {  // 고르는 순서는 srf_engine (cuda → gpu → mps)
+    try {
+      return std::make_unique<OpenClBackend>(device.device, device.kind + ": " + device.name);
+    } catch (const std::exception& error) {
+      log += device.kind + " (" + device.name + ") 실패: " + error.what() + " · ";
     }
   }
-  const std::vector<std::string> order = {"cuda", "gpu", "mps"};
-  auto start = std::find(order.begin(), order.end(), want);
-  if (start == order.end()) start = order.begin();  // auto
-  for (auto kind = start; kind != order.end(); ++kind) {
-    bool any = false;
-    for (std::size_t i = 0; i < found.size(); ++i) {
-      if (found[i].first != *kind) continue;
-      any = true;
-      try {
-        return std::make_unique<OpenClBackend>(found[i].second, *kind + ": " + names[i]);
-      } catch (const std::exception& error) {
-        log += *kind + " (" + names[i] + ") 실패: " + error.what() + " · ";
-      }
-    }
-    if (!any && want != "auto") log += *kind + " 장치 없음 · ";  // 고른 것이 없으면 다음 순서로
-  }
-  if (found.empty()) log += "OpenCL GPU 없음 · ";
   return nullptr;
 }
 
 }  // namespace srf_point_cloud_reconstruction::tsdf
+#endif  // SRF_ENGINE_HAS_OPENCL
