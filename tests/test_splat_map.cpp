@@ -163,12 +163,3 @@ SRF_TEST(splat_ply_of_other_tools_is_read_by_name_and_broken_ones_are_refused) {
   CHECK(!read_splats(folder.file("missing.ply"), splats));
 }
 
-SRF_TEST(splat_training_says_that_it_does_not_exist_yet) {
-  std::string message;
-  try {
-    static_cast<void>(SplatTrainer().train(sample(0, 1), {SplatPhoto{}}));
-  } catch (const std::logic_error& error) {
-    message = error.what();
-  }
-  CHECK(message.find("아직 없다") != std::string::npos);
-}

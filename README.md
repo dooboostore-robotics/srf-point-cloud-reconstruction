@@ -13,8 +13,10 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 | Part | Header |
 |---|---|
 | point_cloud_reconstruction node: `PointCloudReconstructionNode` | [`srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp`](include/srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp) |
+| `EsdfNode` (`esdf`) — serves the 3D map around an arm to a planner: `<node>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, in-process only). Builds its own TSDF in `odom` from self-filtered `points`; unseen cells are answered as unseen, never filled | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
 | `TsdfMap`, `TsdfOptions`, `TsdfSurface` — block-sparse TSDF, cpu or OpenCL | [`srf_point_cloud_reconstruction/tsdf_map.hpp`](include/srf_point_cloud_reconstruction/tsdf_map.hpp) |
-| `Splats`, `initial_splats`, `write_splats` / `read_splats` — Gaussian splats: first splats and the 3DGS `.ply`. **Training (`SplatTrainer`) is not implemented yet** | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
+| `SplatTrainer`, `Splats`, `write_splats` / `read_splats`, `align_depth` — Gaussian splats: training from photos (cpu or OpenCL), drawing, the 3DGS `.ply` | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
+| gaussian_splatting node: `GaussianSplattingNode` | [`srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp`](include/srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp) |
 | `find_object_boxes`, `ObjectBox`, `ObjectBoxOptions`, `MapMask`, `box_pose` — objects on the floor | [`srf_point_cloud_reconstruction/object_boxes.hpp`](include/srf_point_cloud_reconstruction/object_boxes.hpp) |
 | `body_shapes`, `inside`, `BodyShape` — the robot's collision shapes from its URDF (implemented in srf-tf, `srf_tf/robot_body.hpp`) | [`srf_point_cloud_reconstruction/robot_body.hpp`](include/srf_point_cloud_reconstruction/robot_body.hpp) |
 | `read_cloud` / `make_cloud` — `PointCloud2` ↔ point and color arrays (implemented in srf-engine, `srf_engine/cloud_io.hpp`) | [`srf_point_cloud_reconstruction/cloud_io.hpp`](include/srf_point_cloud_reconstruction/cloud_io.hpp) |
@@ -34,7 +36,7 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 | out | `map_surface` | `sensor_msgs/PointCloud2` | TSDF surface in `map`, one point per surface voxel (mean position and color of the points that fell in it; points with rgb 0 have no color: they only build the shape, and a voxel that never got a color is gray 160) |
 | out | `points` | `sensor_msgs/PointCloud2` | this frame with the robot's own body removed (sensor frame, the frame's stamp); the input of pose estimation ([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer)) |
 | out | `point_cloud_reconstruction/floor` | `srf_msgs/MapMarkers` | one marker per measured floor cell (20 cm): `kind` `"floor"`, cell center and floor height |
-| out | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | colored surface in blocks of 8 voxels, only the blocks that changed (`clear` + everything for a new subscriber, after a reset and on `<node>/resend_mesh`). Built only while someone subscribes. Color alpha 1 = seen, 0.5 = filled by `fill_holes`. `seq` grows by 1 per message: after a gap call `<node>/resend_mesh`. Subscribe with `QOS_KEEP_ALL`: a whole map comes as several messages |
+| out | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | colored surface in blocks of 8 voxels, only the blocks that changed (`clear` = drop what you have: the first message after nobody subscribed, and after a reset). Built only while someone subscribes. Color alpha 1 = seen, 0.5 = filled by `fill_holes`. `seq` grows by 1 per message. Subscribe with `QOS_KEEP_ALL`, then call `<node>/get_mesh` (`std_msgs/Empty` → the whole `nvblox_msgs/Mesh` so far, to the caller only) and apply only messages with a higher `seq` than its answer; after a gap in `seq` call it again |
 
 Each object marker: `name` `object_<n>` (unique within one message), `kind` `"object"`, `frame_id` `map`, `owner` the node name, `properties` `points` (surface voxels), `persistent` false. `pose.position` is the box center (z at mid height) and the axes are ordered by length — **local x = long axis** (the longest of length / width / height: a standing can's long axis is vertical), local y = middle axis, **local z = short axis**. `scale` holds the lengths in the same order (x ≥ y ≥ z, meters), so the long axis direction is `rotate(pose.orientation, (1, 0, 0))` and its length `scale.x`. The whole set is published again after every integrated cloud.
 
@@ -95,6 +97,38 @@ srf_engine::App app([](srf_engine::Context& context) {
 }, options);  // options.packages = srf_engine::AppConfig::load("configs/app.yaml").packages() — for package:// meshes
 ```
 
+## Node: `GaussianSplattingNode` (`gaussian_splatting`)
+
+Learns Gaussian splats, a photo-like appearance, from the color photos taken while walking. The measured shape stays with the surface and mesh of `point_cloud_reconstruction`. It runs only when an App creates it, on its own thread.
+
+| | Topic (default) | Type | |
+|---|---|---|---|
+| in | `camera/color/image_raw` · `camera/depth/image_rect_raw` | `sensor_msgs/Image` | color `rgb8` or `bgr8` (not jpeg), depth `16UC1` |
+| in | the `camera_info` next to each | `sensor_msgs/CameraInfo` | intrinsics; distortion is taken as none |
+| in | TF `map` → `odom` → color and depth frames | | pose at the moment of the photo. Color to depth is TF as well: with values from a drawing it is off by a few px |
+| in | `map_path` | `nav_msgs/Path` (latched) | corrected poses after a loop: photos and splats are moved and learning goes on |
+| in | `slam_status_topic` (default `""` = off) | `std_msgs/String` (latched) | SLAM state; every change empties the splats, and no photos are taken while it is `idle` |
+| out | `gaussian_splatting/image` | `sensor_msgs/Image` | the splats seen from the last photo's pose; drawn only while someone subscribes |
+
+Services: `<node>/save` (`std_msgs/String` = path of the `.ply` → `std_msgs/Bool`), `<node>/reset` (`std_srvs/Trigger`). Saving does not wait for the training to end: it writes what was learned so far. A picture that does not fit (size, bytes, encoding) is dropped (`photos_bad`). If the computation fails, learning stops until `reset` and `diagnostics` is at ERROR with the reason. Progress (`steps`, `steps_total`, `remaining_s`), photos, splats and loss are on `diagnostics` and in `stats()`.
+
+| Parameter | Default | |
+|---|---|---|
+| `enable_training` | `true` | off = no photos are taken and nothing is computed; on again goes on from there |
+| `enable_image` | `true` | the picture topic |
+| `gpu_share` | 0.3 | share of the time used while photos arrive. OpenCL has no priorities, so the node rests after every step and leaves the GPU to SLAM. Once no photo came for `idle_after` (2 s) it does not rest |
+| `photo_period` · `photo_distance` · `photo_angle_deg` | 0.2 s · 0.05 m · 3° | spacing of photos: the time must pass, and either the distance or the angle |
+| `max_blur_px` · `exposure` | 5 px · 0.03 s | photos that smear more than this during the exposure, 2 m away, are dropped (speed from TF) |
+| `max_photos` | 300 | 1–1000; a 848 × 480 photo takes 2.5 MB on the device. When full, every new photo drops the older of the two closest ones and learning goes on (`photos_thinned`) |
+| `fill_holes` | `"full"` | holes in the saved `.ply`. Same values as `fill_holes` of `point_cloud_reconstruction` (`"none"`, a diameter in m, `"full"`). Changed while running, it counts from the next save |
+| `fill_holes_initial` | | read-only: `fill_holes` when the node started |
+| `steps` · `max_splats` · `sh_degree` · `device` | 20000 · 500000 · 1 · `auto` | read-only. `steps` is the most it learns: each photo opens 200 steps, so standing still does not use them up. Once `steps` are used, later photos are not learned (warning on `diagnostics`). `auto` = cuda → gpu → mps; without a GPU the node stops and says why. The cpu is used only with `cpu` |
+| `color_topic` · `depth_topic` · `map_path_topic` · `slam_status_topic` · `image_topic` · `map_frame` · `odom_frame` · `base_frame` | | read-only |
+
+**Filling on save.** `save` takes the map's surface (`surface.ply`) in the folder it saves to and adds opaque splats where the learned ones cover it too little, except where a learned photo looked through (in front of the measured depth). So save the map first. With `"full"` and a map whose surface was not filled, it is rebuilt from `keyframe_clouds.bin`; without that file only the faces that are there are used. With no surface at all only the learned splats are saved. The number added, or the reason for none, is in the log and in `saved_filled` on `diagnostics`. What is being learned does not change.
+
+**Measured.** One 90 s walk through a 4 × 4 m maze with a D435 at 848 × 480, 45 held-out photos in 1.5 s blocks (three blocks, brightness matched per photo, on the pixels a 1 cm mesh covers): 29.5 dB, SSIM 0.90, depth off by 18 mm. The 1 cm mesh from the same photos, drawn: 23.0 dB. Where the nearest learned photo is more than 0.3 m away it falls to about 24 dB. 7000 steps give 28.9 dB. Filling costs the held-out photos 0.04–0.26 dB (whole picture).
+
 ## Loaded maps, SLAM state and lidar clearing
 
 - **Loaded 3D map** (`loaded_surface_topic`): on arrival the current map is emptied and this surface becomes the base. `map_surface` carries the newly built surface plus the loaded points in voxels it does not cover; loaded points have 1 in the top byte of `rgb`. Floor, objects and mesh come from the newly built surface only.
@@ -108,7 +142,7 @@ srf_engine::App app([](srf_engine::Context& context) {
 All pure computation (no node, no threads):
 
 - **`TsdfMap`** (`tsdf_map.hpp`): block-sparse TSDF (8×8×8 voxel blocks around surfaces only, block list in a hash, voxel values on the device) with projective, noise-aware updates as in KinectFusion / voxblox / nvblox. Moved objects disappear once the camera sees through where they were; occluded voxels and directions with no measurement (holes, the gripper, outside the view) are left as they are; surfaces seen far and shallow stay. `integrate(points, colors, map_from_camera, stamp)` takes points in the camera optical frame; `surface(min_weight)` returns the surface voxels; `backend_name()` tells which device it ended up on. A GPU failure falls back to the cpu and starts over. `mesh(mesher)` builds the surface mesh with a `SurfaceMesher` (default surface nets).
-- **`Splats`** (`splat_map.hpp`): Gaussian splats (3D Gaussian Splatting), so far only what comes before training. `initial_splats(surface)` makes one round splat per colored point (`TsdfMap::surface()`), `initial_splats(mesh)` one flat splat per mesh vertex (`TsdfMap::mesh()`; vertices only used by filled holes are left out); the size is the distance to the three nearest points, opacity 0.1. `write_splats` / `read_splats` use the standard 3DGS `.ply` and give every value back unchanged. **Not there yet**: training (`SplatTrainer::train(initial, photos)` always throws `std::logic_error`; only its input, photos with intrinsics and camera poses, is settled), drawing, and any node, parameter or viewer for splats. First splats are a starting point for training, not a photo-like map.
+- **`SplatTrainer`** (`splat_map.hpp`): Gaussian splats (the equations of 3D Gaussian Splatting, Kerbl 2023). `add(photo)` takes a photo (rgb8, intrinsics, camera pose, depth aligned to the color pixels) and places first splats from its depth where nothing is covered yet; every `step()` learns from one photo. A brightness gain per photo is learned too (auto exposure). Each photo opens 200 steps, up to `steps` (`steps_total()`), and `thin()` drops the older of the two closest photos. `move(poses)` moves the photos, and the splats each one placed, to the poses SLAM corrected. `picture(camera, pose)` draws color, depth and coverage from anywhere, `splats()` returns the result, `filled(mesh)` the result with the surface added where it covers too little (`filling_splats`). First splats can also be given: `initial_splats(surface)` makes a round one per colored point, `initial_splats(mesh)` a flat one per mesh vertex. `write_splats` / `read_splats` use the standard 3DGS `.ply` and give every value back unchanged. `align_depth` moves depth to the color pixels.
 - **`find_object_boxes`** (`object_boxes.hpp`): boxes of the clusters standing on the floor. The floor height is measured locally from the rebuilt floor (per `floor_cell`), not taken as z = 0; clusters larger than `max_size` (walls) or with fewer than `min_points` (noise) are dropped, and a `MapMask` skips what the 2D map already has. `box_pose` turns a box into the marker pose + scale above.
 - **`body_shapes` / `inside`** (`robot_body.hpp`): a URDF's collision shapes per link, and a point-in-shape test with padding.
 - **`read_cloud` / `make_cloud`** (`cloud_io.hpp`): `PointCloud2` ↔ point and color arrays (rgb optional; gray when missing).

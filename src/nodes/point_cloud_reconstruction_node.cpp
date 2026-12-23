@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "fill_holes_parameter.hpp"
 #include "srf_engine/math.hpp"
 #include "srf_engine/qos.hpp"
 #include "srf_engine/util/strings.hpp"
@@ -22,14 +23,6 @@
 namespace srf_point_cloud_reconstruction {
 
 namespace {
-// fill_holes 의 값 → 덮을 구멍의 지름 (m): none 0 · full 무한 · 숫자 (> 0). 다른 글이면 nullopt
-std::optional<double> fill_holes_diameter(const std::string& text) {
-  if (text == "none") return 0.0;
-  if (text == "full") return std::numeric_limits<double>::infinity();
-  const auto value = srf_engine::strings::to_double(text);
-  return value && *value > 0.0 ? value : std::nullopt;
-}
-
 // 블록의 겉모습: 자리 1 mm · 색 1/32 넘게 달라졌을 때만 다시 보낸다 (가중 평균이 조금씩 움직이는 것까지 보내면 거의 모든 블록이 나간다)
 std::uint64_t looks(const srf_engine::msgs::nvblox_msgs::MeshBlock& block) {
   std::uint64_t hash = 14695981039346656037ULL;
@@ -114,14 +107,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   clear_miss_ring_deg_ = declare_parameter<double>("clear_miss_ring_deg", 2.0, [](const double& v) { return v > 0.0; });
   integrate_period_ = declare_parameter<double>("integrate_period", 0.2, positive);
   mesher_ = declare_parameter<std::string>("mesher", "surface_nets", [](const std::string& v) { return make_surface_mesher(v) != nullptr; });
-  try {
-    fill_holes_ = declare_parameter<std::string>("fill_holes", "none", [](const std::string& v) {
-      if (!fill_holes_diameter(v)) throw srf_engine::ParameterRejectedError("fill_holes: '" + v + "' 는 못 쓴다 — \"none\" · \"full\" 또는 0 보다 큰 지름 (m, 예: \"0.15\")");
-      return true;
-    });
-  } catch (const srf_engine::ParameterTypeError& error) {
-    throw srf_engine::ParameterTypeError(std::string(error.what()) + " — none · full · 지름 (m) 을 글자로 받는다. yaml 에서는 따옴표로: fill_holes: \"0.15\"");
-  }
+  fill_holes_ = declare_fill_holes([this](auto check) { return declare_parameter<std::string>("fill_holes", "none", check); });
   declare_parameter<std::string>("fill_holes_initial", fill_holes_.value(), srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});  // 켤 때의 값 (설정 파일): 화면이 본래 값을 보인다
   enable_reintegration_ = declare_parameter<bool>("enable_reintegration", true);
   reintegration_memory_mb_ = declare_parameter<double>("reintegration_memory_mb", 500.0, positive);
@@ -153,7 +139,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   surface_publisher_ = create_publisher<srf_engine::msgs::PointCloud2>(surface_topic, srf_engine::QOS_LATCHED);  // 지도라서: 늦게 붙은 화면도 마지막 것을 받는다 (map 과 같다)
   points_publisher_ = create_publisher<srf_engine::msgs::PointCloud2>(points_topic, srf_engine::QOS_SENSOR_DATA);
   floor_publisher_ = create_publisher<srf_engine::msgs::MapMarkers>(floor_topic);
-  mesh_publisher_ = create_publisher<srf_engine::msgs::nvblox_msgs::Mesh>(mesh_topic, srf_engine::QOS_KEEP_ALL);  // 전체는 여러 장으로 나뉘어 한꺼번에 나간다 (구독하는 쪽도 그렇게)
+  mesh_publisher_ = create_publisher<srf_engine::msgs::nvblox_msgs::Mesh>(mesh_topic, srf_engine::QOS_KEEP_ALL);  // 바뀐 블록만 가니 하나도 빠지면 안 된다 (구독하는 쪽도 그렇게)
   map_subscription_ = subscribe<srf_engine::msgs::OccupancyGrid>(map_topic, [this](const srf_engine::msgs::OccupancyGrid& m) {
     auto mask = std::make_shared<const MapMask>(m, 0.05);  // 벽 둘레 5 cm 까지 (위치 추정 오차 · 벽 두께)
     std::lock_guard<std::mutex> lock(mutex_);
@@ -229,10 +215,13 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
     reset();
     return srf_engine::msgs::TriggerResponse{true, "3D 지도를 비웠다"};
   });
-  create_service<srf_engine::msgs::TriggerRequest, srf_engine::msgs::TriggerResponse>(this->name() + "/resend_mesh", [this](const srf_engine::msgs::TriggerRequest&) {
-    resend_mesh_ = true;  // 한 App 안에서 화면이 늘었거나 (구독 수가 안 바뀐다) 받는 쪽이 빠진 것을 알았을 때
-    cv_.notify_all();
-    return srf_engine::msgs::TriggerResponse{true, "다음 메시부터 전체를 다시 낸다"};
+  // 지금까지 낸 메시 전체. 늦게 붙었거나 빠진 것이 있는 화면이 부른다: 부른 쪽만 받는다. 아직 낸 것이 없으면 빈 메시 — 곧 토픽으로 온다
+  create_service<srf_engine::msgs::Empty, srf_engine::msgs::nvblox_msgs::Mesh>(this->name() + "/get_mesh", [this](const srf_engine::msgs::Empty&) {
+    srf_engine::msgs::nvblox_msgs::Mesh whole;
+    std::lock_guard<std::mutex> lock(shown_mutex_);
+    whole.header = shown_.header, whole.block_size_m = shown_.block_size_m, whole.clear = true, whole.seq = shown_.seq;
+    for (const auto& [at, block] : shown_.blocks) whole.block_indices.push_back({at[0], at[1], at[2]}), whole.blocks.push_back(block.mesh);
+    return whole;
   });
   create_timer(1.0, [this] { publish_status(); });
   points_worker_ = std::thread([this] { points_loop(); });
@@ -491,19 +480,23 @@ bool PointCloudReconstructionNode::mesh_wanted() {
     std::lock_guard<std::mutex> lock(listener_mutex_);
     if (mesh_listener_) return true;
   }
-  return publishes(mesh_publisher_.topic()) && mesh_publisher_.get_subscription_count() > 0;
+  return mesh_subscribed();
 }
+
+bool PointCloudReconstructionNode::mesh_subscribed() { return publishes(mesh_publisher_.topic()) && mesh_publisher_.get_subscription_count() > 0; }
 
 // 새 구름이 없어도 메시를 다시 낼 까닭이 있나
 bool PointCloudReconstructionNode::mesh_due() {
-  return mesh_wanted() && (resend_mesh_ || fill_holes_.value() != mesh_fill_text_ || (publishes(mesh_publisher_.topic()) && mesh_publisher_.get_subscription_count() > mesh_receivers_));
+  return mesh_wanted() && (fill_holes_.value() != mesh_fill_text_ || (!mesh_published_ && mesh_subscribed()));
 }
 
 // 지금 칸을 떠서 mesh_loop 에 넘긴다 (앞의 것을 아직 만들고 있으면 이번은 거른다). 1 초에 한 번까지
 void PointCloudReconstructionNode::request_mesh(const TsdfMap& map, double stamp) {
   if (stamp - mesh_at_ < 1.0) return;
   if (!mesh_wanted()) {
-    mesh_receivers_ = 0, mesh_revision_ = 0;  // 다시 붙으면 전체부터
+    mesh_published_ = false, mesh_revision_ = 0;  // 다시 붙으면 전체부터
+    std::lock_guard<std::mutex> lock(shown_mutex_);
+    shown_.blocks.clear();
     return;
   }
   {
@@ -514,9 +507,9 @@ void PointCloudReconstructionNode::request_mesh(const TsdfMap& map, double stamp
   mesh_fill_text_ = fill_holes_.value();
   job.stamp = stamp, job.fill = fill_holes_diameter(mesh_fill_text_).value_or(0.0);
   job.smooth = static_cast<int>(smooth_.value()), job.lambda = smooth_lambda_.value(), job.mu = smooth_mu_.value(), job.mesher = mesher_.value();
-  const std::size_t receivers = publishes(mesh_publisher_.topic()) ? mesh_publisher_.get_subscription_count() : 0;
-  job.clear = resend_mesh_.exchange(false) || receivers > mesh_receivers_;  // 새로 붙은 쪽은 아무것도 갖고 있지 않다
-  mesh_receivers_ = receivers;
+  job.publish = mesh_subscribed();
+  job.clear = job.publish && !mesh_published_;
+  mesh_published_ = job.publish;
   bool listener = false;
   {
     std::lock_guard<std::mutex> lock(listener_mutex_);
@@ -543,13 +536,6 @@ void PointCloudReconstructionNode::request_mesh(const TsdfMap& map, double stamp
 // 메시 만들기 · 내기: 구멍을 다 채우면 (full) 한 번에 10 초쯤 걸려, 쌓기 · 표면과 따로 돈다
 void PointCloudReconstructionNode::mesh_loop() {
   using srf_engine::msgs::nvblox_msgs::Mesh;
-  constexpr std::size_t kMaxMessage = 2 * 1024 * 1024;  // 한 장의 크기 (줄여 쓴 뒤): 다른 토픽이 밀리지 않게 나눈다
-  struct Sent {
-    std::uint64_t hash = 0;
-    std::size_t triangles = 0, filled = 0;
-  };
-  std::map<std::array<std::int32_t, 3>, Sent> sent;  // 화면이 갖고 있는 블록
-  std::uint32_t seq = 0;
   while (true) {
     MeshJob job;
     bool clear = false;
@@ -579,56 +565,51 @@ void PointCloudReconstructionNode::mesh_loop() {
       const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
       filled_area += std::hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2.0;
     }
-    clear = clear || job.clear;
     std::size_t triangles = built.triangles.size(), filled = built.filled;
-    std::vector<Mesh> messages;
-    if (!publishes(mesh_publisher_.topic()) || mesh_publisher_.get_subscription_count() == 0) {
-      sent.clear();
+    Mesh changes;  // 바뀐 블록 · 없어진 블록 (빈 것)
+    changes.clear = clear || job.clear;
+    if (!job.publish && !clear) {
+      std::lock_guard<std::mutex> lock(shown_mutex_);
+      shown_.blocks.clear();
     } else {
       const float block = static_cast<float>(TsdfVoxels::kBlock) * std::max(0.01F, job.voxels.voxel_size);
       Mesh whole = srf_engine::msgs::nvblox_msgs::make_mesh(built.positions, built.normals, built.colors, built.triangles, built.filled, block, map_frame_, job.stamp);
-      if (clear) sent.clear();
-      Mesh part;
-      std::size_t bytes = 0;
-      const auto send = [&] {
-        part.header = whole.header, part.block_size_m = block, part.clear = std::exchange(clear, false), part.seq = ++seq;
-        messages.push_back(std::move(part));
-        part = {}, bytes = 0;
-      };
       const std::set<std::array<std::int32_t, 3>> redo(job.redo.begin(), job.redo.end());  // 비었으면 전체를 새로 만들었다
-      std::map<std::array<std::int32_t, 3>, Sent> now;
-      const auto add = [&](const srf_engine::msgs::nvblox_msgs::Index3D& index, srf_engine::msgs::nvblox_msgs::MeshBlock block_mesh) {
-        const std::size_t size = 45 + block_mesh.vertices.size() * 13 + block_mesh.triangles.size() * 2;
-        if (bytes > 0 && bytes + size > kMaxMessage) send();
-        bytes += size;
-        part.block_indices.push_back(index), part.blocks.push_back(std::move(block_mesh));
-      };
+      std::set<std::array<std::int32_t, 3>> now;
+      changes.header = whole.header, changes.block_size_m = block;
+      std::lock_guard<std::mutex> lock(shown_mutex_);
+      if (changes.clear) shown_.blocks.clear();
       for (std::size_t b = 0; b < whole.blocks.size(); ++b) {
         const auto& index = whole.block_indices[b];
         const std::array<std::int32_t, 3> key{index.x, index.y, index.z};
         if (!redo.empty() && redo.count(key) == 0) continue;  // 답을 위해 넣기만 한 둘레
-        const auto& block_mesh = whole.blocks[b];
-        Sent look{looks(block_mesh), block_mesh.triangles.size() / 3, 0};
-        for (std::size_t i = 0; i < block_mesh.triangles.size(); i += 3) look.filled += block_mesh.colors[static_cast<std::size_t>(block_mesh.triangles[i])].a < 0.75F;
-        now.emplace(key, look);
-        if (const auto old = sent.find(key); old == sent.end() || old->second.hash != look.hash) add(index, std::move(whole.blocks[b]));
+        now.insert(key);
+        auto& mesh = whole.blocks[b];
+        const auto look = looks(mesh);
+        const auto old = shown_.blocks.find(key);
+        if (old != shown_.blocks.end() && old->second.look == look) continue;
+        std::size_t covered = 0;
+        for (std::size_t i = 0; i < mesh.triangles.size(); i += 3) covered += mesh.colors[static_cast<std::size_t>(mesh.triangles[i])].a < 0.75F;
+        changes.block_indices.push_back(index), changes.blocks.push_back(mesh);
+        shown_.blocks.insert_or_assign(key, ShownMesh::Block{std::move(mesh), look, covered});
       }
-      for (auto at = sent.begin(); at != sent.end();) {
-        const bool stale = redo.empty() || redo.count(at->first) != 0;
-        if (stale && now.count(at->first) == 0) add({at->first[0], at->first[1], at->first[2]}, {});  // 없어진 블록: 빈 것으로 지운다
-        at = stale ? sent.erase(at) : std::next(at);
-      }
-      if (clear || bytes > 0) send();
-      sent.merge(now);
+      std::erase_if(shown_.blocks, [&](const auto& entry) {
+        const auto& key = entry.first;
+        if ((!redo.empty() && redo.count(key) == 0) || now.count(key) != 0) return false;
+        changes.block_indices.push_back({key[0], key[1], key[2]}), changes.blocks.emplace_back();
+        return true;
+      });
+      shown_.header = changes.header, shown_.block_size_m = block;
+      if (changes.clear || !changes.blocks.empty()) changes.seq = ++shown_.seq;
       triangles = filled = 0;
-      for (const auto& [key, look] : sent) triangles += look.triangles, filled += look.filled;
+      for (const auto& [key, one] : shown_.blocks) triangles += one.mesh.triangles.size() / 3, filled += one.filled;
     }
     {  // 내기 전에 적는다: 메시를 받은 쪽이 바로 물어도 그 메시의 수다
       std::lock_guard<std::mutex> lock(mutex_);
       stats_.mesh_triangles = triangles, stats_.mesh_filled_triangles = filled, stats_.mesh_filled_area = filled_area;
       stats_.mesh_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), stats_.mesh_stamp = job.stamp;
     }
-    for (auto& message : messages) mesh_publisher_.publish(std::move(message));
+    if (changes.seq != 0) mesh_publisher_.publish(std::move(changes));
     {
       std::lock_guard<std::mutex> lock(listener_mutex_);
       if (mesh_listener_) mesh_listener_(std::make_shared<const TsdfMesh>(std::move(built)));
@@ -674,6 +655,7 @@ void PointCloudReconstructionNode::integrate_loop() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       ++stats_.reintegrations, stats_.reintegration_s = took, stats_.reintegrating = false;
+      if (mesh_job_ && mesh_job_->clear) mesh_published_ = false;  // 버리는 것이 첫 전체였다
       mesh_job_.reset(), stats_.mesh_busy = false;
       stats_.history_shots = shots.size(), stats_.history_bytes = history.bytes();
     }
@@ -693,7 +675,7 @@ void PointCloudReconstructionNode::integrate_loop() {
       std::unique_lock<std::mutex> lock(mutex_);
       const auto ready = [&] { return closing_ || reset_ || !pending_tsdf_.empty() || pending_clear_.has_value() || pending_path_.has_value() || rebuild != nullptr; };
       if (!unsurfaced) {
-        while (!cv_.wait_for(lock, std::chrono::seconds(1), ready)) {  // 구름이 안 와도: 새로 붙은 화면 · resend_mesh · 바뀐 fill_holes 에 지금 지도의 메시를 낸다
+        while (!cv_.wait_for(lock, std::chrono::seconds(1), ready)) {  // 구름이 안 와도: 처음 붙은 화면 · 바뀐 fill_holes 에 지금 지도의 메시를 낸다
           lock.unlock();
           if (map && mesh_due()) mesh_at_ = -1e9, request_mesh(*map, last_stamp);
           lock.lock();

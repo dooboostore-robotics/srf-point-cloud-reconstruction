@@ -34,6 +34,33 @@ std::vector<EsdfCell> label_cells(const TsdfMap& map, const EsdfBox& box, float 
   return label_cells(voxels, map.observed_space() != nullptr ? *map.observed_space() : none, box);
 }
 
+void drop_floating(std::vector<EsdfCell>& cells, const std::array<int, 3>& size, std::size_t smallest) {
+  const std::size_t nx = static_cast<std::size_t>(size[0]), ny = static_cast<std::size_t>(size[1]);
+  std::vector<bool> visited(cells.size(), false);
+  std::vector<std::size_t> piece;
+  for (std::size_t first = 0; first < cells.size(); ++first) {
+    if (visited[first] || cells[first] != EsdfCell::kOccupied) continue;
+    piece.assign(1, first), visited[first] = true;
+    bool floats = true;
+    for (std::size_t k = 0; k < piece.size(); ++k) {
+      const int x = static_cast<int>(piece[k] % nx), y = static_cast<int>(piece[k] / nx % ny), z = static_cast<int>(piece[k] / nx / ny);
+      for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            if (x + dx < 0 || y + dy < 0 || z + dz < 0 || x + dx >= size[0] || y + dy >= size[1] || z + dz >= size[2]) {
+              floats = false;
+              continue;
+            }
+            const std::size_t i = static_cast<std::size_t>(x + dx) + nx * (static_cast<std::size_t>(y + dy) + ny * static_cast<std::size_t>(z + dz));
+            if (cells[i] == EsdfCell::kUnobserved) floats = false;
+            if (cells[i] == EsdfCell::kOccupied && !visited[i]) visited[i] = true, piece.push_back(i);
+          }
+    }
+    if (floats && piece.size() < smallest)
+      for (const auto i : piece) cells[i] = EsdfCell::kFree;
+  }
+}
+
 std::vector<float> distance_to(const std::vector<EsdfCell>& cells, EsdfCell site, const std::array<int, 3>& size, double voxel_size) {
   constexpr float kFar = std::numeric_limits<float>::infinity();
   std::vector<float> out(cells.size());

@@ -13,8 +13,10 @@
 | 구성 요소 | 헤더 |
 |---|---|
 | point_cloud_reconstruction node: `PointCloudReconstructionNode` | [`srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp`](include/srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp) |
+| `EsdfNode` (`esdf`) — 팔 둘레의 3D 지도를 계획기에 준다: `<노드>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, 한 프로세스 안에서만). 자기 몸을 뺀 `points` 로 `odom` 에 제 TSDF 를 쌓고, 못 본 칸은 메우지 않고 못 봤다고 준다 | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
 | `TsdfMap`, `TsdfOptions`, `TsdfSurface` — 블록 단위 희소 TSDF, cpu 또는 OpenCL | [`srf_point_cloud_reconstruction/tsdf_map.hpp`](include/srf_point_cloud_reconstruction/tsdf_map.hpp) |
-| `Splats`, `initial_splats`, `write_splats` / `read_splats` — 가우시안 스플랫: 첫 스플랫과 3DGS `.ply`. **학습(`SplatTrainer`)은 아직 없다** | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
+| `SplatTrainer`, `Splats`, `write_splats` / `read_splats`, `align_depth` — 가우시안 스플랫: 사진으로 학습(cpu 또는 OpenCL), 그리기, 3DGS `.ply` | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
+| gaussian_splatting node: `GaussianSplattingNode` | [`srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp`](include/srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp) |
 | `find_object_boxes`, `ObjectBox`, `ObjectBoxOptions`, `MapMask`, `box_pose` — 바닥 위 물체 | [`srf_point_cloud_reconstruction/object_boxes.hpp`](include/srf_point_cloud_reconstruction/object_boxes.hpp) |
 | `body_shapes`, `inside`, `BodyShape` — URDF에서 얻는 로봇 충돌 모양 (구현은 srf-tf 의 `srf_tf/robot_body.hpp`) | [`srf_point_cloud_reconstruction/robot_body.hpp`](include/srf_point_cloud_reconstruction/robot_body.hpp) |
 | `read_cloud` / `make_cloud` — `PointCloud2` ↔ 점 · 색 배열 (구현은 srf-engine 의 `srf_engine/cloud_io.hpp`) | [`srf_point_cloud_reconstruction/cloud_io.hpp`](include/srf_point_cloud_reconstruction/cloud_io.hpp) |
@@ -34,7 +36,7 @@
 | 출력 | `map_surface` | `sensor_msgs/PointCloud2` | `map` 좌표의 TSDF 표면, 표면 칸마다 점 하나(그 칸에 떨어진 측정점의 평균 자리와 색. rgb 0 인 점은 색이 없는 점: 모양만 쌓고, 색이 한 번도 안 온 칸은 회색 160) |
 | 출력 | `points` | `sensor_msgs/PointCloud2` | 자기 몸을 뺀 이번 장(센서 좌표, 그 장의 시각). 위치 추정([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer))의 입력 |
 | 출력 | `point_cloud_reconstruction/floor` | `srf_msgs/MapMarkers` | 바닥을 잰 칸(20 cm)마다 마커 하나: `kind` `"floor"`, 칸 가운데와 그 바닥 높이 |
-| 출력 | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | 색 있는 면을 8 칸짜리 블록으로, 바뀐 블록만 (새로 구독한 쪽이 있을 때, 비운 뒤, `<노드>/resend_mesh` 를 부르면 `clear` 와 함께 전체). 구독한 쪽이 있을 때만 만든다. 색의 alpha 1 = 본 면, 0.5 = `fill_holes` 가 채운 면. `seq` 는 메시지마다 1 씩 는다: 건너뛰었으면 `<노드>/resend_mesh` 를 부른다. 전체는 메시지 여러 장으로 오니 `QOS_KEEP_ALL` 로 구독한다 |
+| 출력 | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | 색 있는 면을 8 칸짜리 블록으로, 바뀐 블록만 (`clear` = 갖고 있던 것을 버린다: 아무도 구독하지 않다가 처음, 비운 뒤). 구독한 쪽이 있을 때만 만든다. 색의 alpha 1 = 본 면, 0.5 = `fill_holes` 가 채운 면. `seq` 는 메시지마다 1 씩 는다. `QOS_KEEP_ALL` 로 구독한 다음 `<노드>/get_mesh` (`std_msgs/Empty` → 지금까지의 `nvblox_msgs/Mesh` 전체, 부른 쪽만 받는다) 를 부르고, 답의 `seq` 보다 큰 메시지만 넣는다. `seq` 를 건너뛰었으면 다시 부른다 |
 
 물체 마커: `name` `object_<n>`(메시지 하나 안에서만 고유), `kind` `"object"`, `frame_id` `map`, `owner` node 이름, `properties` `points`(표면 칸 수), `persistent` false. `pose.position`은 상자 가운데(z는 높이 중간)이고 축은 길이 순서입니다 — **local x = 장축**(길이 / 폭 / 높이 중 가장 긴 쪽: 세워진 캔은 장축이 위아래), local y = 가운데 축, **local z = 짧은 축**. `scale`도 같은 순서의 길이(x ≥ y ≥ z, m)이므로 장축 방향은 `rotate(pose.orientation, (1, 0, 0))`, 그 길이는 `scale.x`입니다. 클라우드를 쌓을 때마다 전체를 다시 publish합니다.
 
@@ -95,6 +97,38 @@ srf_engine::App app([](srf_engine::Context& context) {
 }, options);  // options.packages = srf_engine::AppConfig::load("configs/app.yaml").packages() — package:// 메시
 ```
 
+## Node: `GaussianSplattingNode` (`gaussian_splatting`)
+
+걸으며 찍은 색 사진으로 스플랫, 곧 사진 같은 겉모습을 배웁니다. 잰 모양은 `point_cloud_reconstruction`의 표면 · 메시가 맡습니다. App이 만들 때만 돌고, 계산은 자기 스레드에서 합니다.
+
+| | 토픽 (기본값) | 타입 | |
+|---|---|---|---|
+| 입력 | `camera/color/image_raw` · `camera/depth/image_rect_raw` | `sensor_msgs/Image` | 색은 `rgb8` · `bgr8`(jpeg는 안 됨), 깊이는 `16UC1` |
+| 입력 | 그 옆의 `camera_info` 둘 | `sensor_msgs/CameraInfo` | 내부값. 왜곡은 없는 것으로 봅니다 |
+| 입력 | TF `map` → `odom` → 색 · 깊이 프레임 | | 사진을 찍은 순간의 자세. 색 – 깊이 사이도 TF라서, 그것이 도면 값이면 몇 px 어긋납니다 |
+| 입력 | `map_path` | `nav_msgs/Path` (latched) | loop 뒤 고친 자세: 사진과 스플랫을 옮기고 이어서 배웁니다 |
+| 입력 | `slam_status_topic` (기본 `""` = 끔) | `std_msgs/String` (latched) | SLAM 상태. 바뀔 때마다 비우고, `idle`이면 사진을 받지 않습니다 |
+| 출력 | `gaussian_splatting/image` | `sensor_msgs/Image` | 마지막 사진 자리에서 본 스플랫 그림. 구독자가 있을 때만 그립니다 |
+
+서비스: `<node>/save`(`std_msgs/String` = `.ply` 경로 → `std_msgs/Bool`), `<node>/reset`(`std_srvs/Trigger`). 저장은 배움이 끝나기를 기다리지 않고 그때까지 배운 것을 적습니다. 안 맞는 사진(크기 · 바이트 · 인코딩)은 그 장만 버립니다(`photos_bad`). 계산이 실패하면 `reset`까지 멈추고 `diagnostics`가 ERROR와 까닭을 냅니다. 얼마나 배웠는지(`steps` · `steps_total` · `remaining_s`), 사진 · 스플랫 수와 손실은 `diagnostics`와 `stats()`에 있습니다.
+
+| 파라미터 | 기본값 | |
+|---|---|---|
+| `enable_training` | `true` | 끄면 사진도 안 받고 계산도 멈춥니다. 다시 켜면 이어서 배웁니다 |
+| `enable_image` | `true` | 그림 토픽 |
+| `gpu_share` | 0.3 | 사진이 오는 동안 쓰는 시간의 몫. OpenCL에는 우선순위가 없어 한 걸음마다 쉬어서 SLAM에 양보합니다. 사진이 `idle_after`(2 s) 끊기면 쉬지 않습니다 |
+| `photo_period` · `photo_distance` · `photo_angle_deg` | 0.2 s · 0.05 m · 3° | 새 사진으로 받을 간격. 시간은 꼭 지나야 하고, 거리나 각 하나는 넘게 움직여야 합니다 |
+| `max_blur_px` · `exposure` | 5 px · 0.03 s | 노출하는 동안 2 m 앞이 이보다 흐르면 버립니다(TF의 빠르기로 셈) |
+| `max_photos` | 300 | 1–1000. 848 × 480 한 장이 장치 메모리 2.5 MB. 차면 새 사진마다 가장 겹친 두 장 가운데 오래된 것을 빼고 계속 배웁니다(`photos_thinned`) |
+| `fill_holes` | `"full"` | 저장하는 `.ply`의 구멍. 값은 `point_cloud_reconstruction`의 `fill_holes`와 같습니다(`"none"` · 지름 m · `"full"`). 실행 중에 바꾸면 다음 저장부터 |
+| `fill_holes_initial` | | 읽기 전용: 노드가 켜질 때의 `fill_holes` |
+| `steps` · `max_splats` · `sh_degree` · `device` | 20000 · 500000 · 1 · `auto` | 읽기 전용. `steps`는 많아야 배우는 걸음입니다: 사진 한 장이 200 걸음을 열어, 서 있는 동안 다 쓰지 않습니다. `steps`를 다 쓴 뒤의 사진은 안 배웁니다(`diagnostics`에 경고). `auto` = cuda → gpu → mps, GPU가 없으면 까닭을 말하고 멈춥니다. cpu는 `cpu`라고 적었을 때만 씁니다 |
+| `color_topic` · `depth_topic` · `map_path_topic` · `slam_status_topic` · `image_topic` · `map_frame` · `odom_frame` · `base_frame` | | 읽기 전용 |
+
+**저장할 때 채우기.** `save`는 저장하는 폴더의 지도 면(`surface.ply`)에서 배운 스플랫이 덜 덮은 자리에 불투명한 스플랫을 얹습니다. 배운 사진이 뚫고 본 자리(잰 깊이보다 앞)에는 얹지 않습니다. 그래서 지도를 먼저 저장하고 부릅니다. `"full"`인데 지도의 면이 덜 채워져 있으면 `keyframe_clouds.bin`으로 다시 쌓고, 그것도 없으면 있는 면만 씁니다. 면이 아예 없으면 배운 것만 저장합니다. 얹은 수나 못 얹은 까닭은 로그와 `diagnostics`의 `saved_filled`에 있습니다. 배우는 스플랫은 바뀌지 않습니다.
+
+**잰 것.** D435 848 × 480으로 4 × 4 m 미로를 90초 걸은 녹화 하나, 1.5초 토막으로 뗀 사진 45장(토막 셋, 사진마다 밝기를 맞추고 1 cm 메시가 그린 화소에서): 29.5 dB · SSIM 0.90 · 깊이 차 18 mm. 같은 사진으로 만든 1 cm 메시를 그린 것은 23.0 dB. 배우지 않은 자리에서는 가까운 사진이 0.3 m보다 멀면 약 24 dB로 떨어집니다. 7000 걸음은 28.9 dB입니다. 채우기는 뗀 사진 점수를 0.04–0.26 dB 낮춥니다(화면 전체).
+
 ## 불러온 지도 · SLAM 상태 · 라이다 비우기
 
 - **불러온 3D 지도** (`loaded_surface_topic`): 받으면 쌓던 것을 비우고 바탕으로 깝니다. `map_surface` 에는 새로 쌓은 것 + 그것이 덮지 않는 칸의 불러온 점이 나가며, 불러온 점은 `rgb` 의 맨 위 바이트가 1 입니다. 바닥 · 물체 · 메시는 새로 쌓은 것으로만 만듭니다.
@@ -108,7 +142,7 @@ srf_engine::App app([](srf_engine::Context& context) {
 모두 순수 계산입니다(node, 스레드 없음):
 
 - **`TsdfMap`** (`tsdf_map.hpp`): 블록 단위 희소 TSDF(표면 둘레에만 8×8×8 칸 블록, 블록 목록은 해시, 칸 값은 장치에). KinectFusion / voxblox / nvblox처럼 투영 방식으로, depth 잡음을 고려해 갱신합니다. 옮겨진 물체는 카메라가 그 자리를 꿰뚫어 보면 사라지고, 가려진 칸과 측정이 없는 방향(구멍, 그리퍼, 시야 밖)은 그대로 두며, 멀리 비스듬히 본 표면도 남습니다. `integrate(points, colors, map_from_camera, stamp)`는 카메라 광학 프레임의 점을 받고, `surface(min_weight)`는 표면 칸을, `backend_name()`은 실제로 쓰게 된 장치를 돌려줍니다. GPU가 실패하면 cpu로 바꿔 처음부터 쌓습니다. `mesh(mesher)`는 `SurfaceMesher`(기본값 surface nets)로 표면 메시를 만듭니다.
-- **`Splats`** (`splat_map.hpp`): 가우시안 스플랫(3D Gaussian Splatting). 지금은 학습 앞까지만 됩니다. `initial_splats(surface)`는 색 있는 점(`TsdfMap::surface()`)마다 공 모양 하나, `initial_splats(mesh)`는 메시 꼭짓점(`TsdfMap::mesh()`)마다 납작한 것 하나를 만듭니다(구멍을 덮은 면만 쓰는 꼭짓점은 뺍니다). 크기는 가까운 점 셋까지의 거리, 불투명도는 0.1입니다. `write_splats` / `read_splats`는 표준 3DGS `.ply`이고 값이 그대로 돌아옵니다. **아직 없는 것**: 학습(`SplatTrainer::train(initial, photos)`는 늘 `std::logic_error`를 던집니다. 입력인 사진 + 내부값 + 카메라 자세만 정해 두었습니다), 그리기, 스플랫용 node · 파라미터 · 화면. 첫 스플랫은 학습의 시작값이지 사진 같은 지도가 아닙니다.
+- **`SplatTrainer`** (`splat_map.hpp`): 가우시안 스플랫(3D Gaussian Splatting, Kerbl 2023의 식). `add(photo)`로 사진(rgb8 + 내부값 + 카메라 자세 + 색에 맞춘 깊이)을 넣으면 아직 안 덮인 곳에 깊이로 첫 스플랫을 놓고, `step()`마다 사진 한 장으로 배웁니다. 사진마다 밝기 배율도 같이 배웁니다(자동 노출). 사진 한 장이 200 걸음을 엽니다, 많아야 `steps`까지(`steps_total()`). `thin()`은 가장 겹친 두 사진 가운데 오래된 것을 뺍니다. `move(poses)`는 SLAM이 고친 자세로 사진과 그 사진이 놓은 스플랫을 옮깁니다. `picture(camera, pose)`는 아무 자리에서나 그린 색 · 깊이 · 덮음, `splats()`는 결과, `filled(mesh)`는 그 결과가 덜 덮은 자리에 면을 얹은 것입니다(`filling_splats`). 첫 스플랫을 직접 줄 수도 있습니다: `initial_splats(surface)`는 색 있는 점마다 공 모양 하나, `initial_splats(mesh)`는 메시 꼭짓점마다 납작한 것 하나. `write_splats` / `read_splats`는 표준 3DGS `.ply`이고 값이 그대로 돌아옵니다. `align_depth`는 깊이를 색 화소에 맞춥니다.
 - **`find_object_boxes`** (`object_boxes.hpp`): 바닥 위에 선 덩어리들의 상자. 바닥 높이는 z = 0으로 두지 않고 다시 만든 바닥에서 그 자리마다(`floor_cell` 칸마다) 잽니다. `max_size`보다 큰 덩어리(벽)와 점이 `min_points`보다 적은 덩어리(잡음)는 빼고, `MapMask`로 2D 지도에 이미 있는 것은 건너뜁니다. `box_pose`는 상자를 위의 마커 pose + scale로 바꿉니다.
 - **`body_shapes` / `inside`** (`robot_body.hpp`): URDF의 링크별 충돌 모양과, 여유(padding)를 둔 점-모양 안 판정.
 - **`read_cloud` / `make_cloud`** (`cloud_io.hpp`): `PointCloud2` ↔ 점 · 색 배열(rgb는 없어도 됨, 없으면 회색).

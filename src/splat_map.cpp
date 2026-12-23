@@ -1,6 +1,7 @@
 #include "srf_point_cloud_reconstruction/splat_map.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +12,8 @@
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
+
+#include "splat_render.hpp"
 
 namespace srf_point_cloud_reconstruction {
 namespace {
@@ -148,10 +151,70 @@ Splats initial_splats(const TsdfMesh& mesh) {
   return splats_at(kept.positions, kept.colors, kept.normals);
 }
 
+Splats filling_splats(const TsdfMesh& mesh, const Splats& learned) {
+  constexpr float kSpacing = 0.02F, kOpaque = 4.0F;       // m · logit
+  constexpr float kNear = 0.02F, kEnough = 0.35F;         // m: 배운 스플랫이 면에서 이만큼 떠 있어도 덮은 것으로 · 덮은 정도 (0–1)
+  constexpr float kLargest = 0.3F, kFaintest = 0.05F;     // m: 큰 스플랫도 여기까지만 본다 · 불투명도
+  const std::size_t count = mesh.positions.size();
+  if (count != mesh.colors.size()) throw std::invalid_argument("filling_splats: 꼭짓점 · 색의 수가 다르다");
+  using Cell = std::array<int, 3>;
+  const auto cell = [](float x, float y, float z) { return Cell{static_cast<int>(std::floor(x / kSpacing)), static_cast<int>(std::floor(y / kSpacing)), static_cast<int>(std::floor(z / kSpacing))}; };
+  // 1) 면 위의 자리: 2 cm 칸마다 하나
+  std::map<Cell, std::size_t> spot_of;
+  TsdfMesh spots;  // 점 · 색 · 법선만
+  for (const auto& [a, b, c] : mesh.triangles) {
+    const Vec3 &p = mesh.positions.at(a), &q = mesh.positions.at(b), &r = mesh.positions.at(c);
+    if (!finite(p) || !finite(q) || !finite(r)) continue;
+    const Vec3 u{q[0] - p[0], q[1] - p[1], q[2] - p[2]}, v{r[0] - p[0], r[1] - p[1], r[2] - p[2]};
+    const Vec3 normal{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+    const float longest = std::max({std::hypot(u[0], u[1], u[2]), std::hypot(v[0], v[1], v[2]), std::hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2])});
+    const int parts = static_cast<int>(std::ceil(std::min(longest, 100.0F) / kSpacing));
+    for (int i = 0; i < parts; ++i)
+      for (int j = 0; i + j < parts; ++j) {
+        const float s = (static_cast<float>(i) + 1.0F / 3.0F) / static_cast<float>(parts), w = (static_cast<float>(j) + 1.0F / 3.0F) / static_cast<float>(parts);
+        const Vec3 at{p[0] + s * u[0] + w * v[0], p[1] + s * u[1] + w * v[1], p[2] + s * u[2] + w * v[2]};
+        if (!spot_of.emplace(cell(at[0], at[1], at[2]), spots.positions.size()).second) continue;
+        spots.positions.push_back(at), spots.normals.push_back(normal), spots.colors.emplace_back();
+        for (std::size_t k = 0; k < 3; ++k) spots.colors.back()[k] = static_cast<std::uint8_t>((1 - s - w) * static_cast<float>(mesh.colors[a][k]) + s * static_cast<float>(mesh.colors[b][k]) + w * static_cast<float>(mesh.colors[c][k]) + 0.5F);
+      }
+  }
+  const Splats all = splats_at(spots.positions, spots.colors, spots.normals);
+  // 2) 배운 스플랫이 그 자리를 덮은 정도: 1 − Π (1 − 불투명도 · 가우스)
+  std::vector<float> bare(all.size(), 1.0F);
+  for (std::size_t i = 0; i < learned.size(); ++i) {
+    const float alpha = 1.0F / (1.0F + std::exp(-learned.opacities[i]));
+    const Vec3& p = learned.positions[i];
+    if (!(alpha >= kFaintest) || !finite(p) || !finite(learned.scales[i])) continue;
+    float r[9];
+    splat::Math<float>::splat_rotation(learned.rotations[i].data(), r);
+    Vec3 size{};
+    for (std::size_t k = 0; k < 3; ++k) size[k] = std::hypot(std::exp(learned.scales[i][k]), kNear);
+    const float reach = std::min(2.2F * std::max({size[0], size[1], size[2]}), kLargest);
+    const Cell low = cell(p[0] - reach, p[1] - reach, p[2] - reach), high = cell(p[0] + reach, p[1] + reach, p[2] + reach);
+    for (int x = low[0]; x <= high[0]; ++x)
+      for (int y = low[1]; y <= high[1]; ++y)
+        for (auto at = spot_of.lower_bound({x, y, low[2]}); at != spot_of.end() && at->first <= Cell{x, y, high[2]}; ++at) {
+          const Vec3& q = all.positions[at->second];
+          const Vec3 d{q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+          float far = 0.0F;
+          for (std::size_t k = 0; k < 3; ++k) far += std::pow((r[k] * d[0] + r[3 + k] * d[1] + r[6 + k] * d[2]) / size[k], 2.0F);
+          bare[at->second] *= 1.0F - alpha * std::exp(-0.5F * far);
+        }
+  }
+  Splats out;
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    if (1.0F - bare[i] > kEnough) continue;
+    out.positions.push_back(all.positions[i]), out.scales.push_back(all.scales[i]), out.rotations.push_back(all.rotations[i]), out.opacities.push_back(kOpaque);
+    out.harmonics.insert(out.harmonics.end(), all.harmonics.begin() + static_cast<std::ptrdiff_t>(i * 3), all.harmonics.begin() + static_cast<std::ptrdiff_t>(i * 3 + 3));
+  }
+  return out;
+}
+
 bool write_splats(const std::string& path, const Splats& splats) {
   const std::size_t count = splats.size(), harmonics = splats.harmonics_per_splat();
   if (splats.sh_degree < 0 || splats.sh_degree > 3 || splats.scales.size() != count || splats.rotations.size() != count || splats.opacities.size() != count || splats.harmonics.size() != count * harmonics) return false;
-  const std::string temporary = path + ".tmp";
+  static std::atomic<unsigned> number{0};  // 같은 자리에 둘이 한꺼번에 저장해도 섞이지 않게
+  const std::string temporary = path + "." + std::to_string(number++) + ".tmp";
   bool written = false;
   {
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
@@ -245,10 +308,6 @@ bool read_splats(const std::string& path, Splats& splats) {
   }
   splats = std::move(out);
   return true;
-}
-
-Splats SplatTrainer::train(const Splats& /*initial*/, const std::vector<SplatPhoto>& /*photos*/) const {
-  throw std::logic_error("SplatTrainer::train: 아직 없다 — 스플랫 학습은 만들지 않았다 (첫 스플랫 만들기와 .ply 저장 · 읽기만 된다)");
 }
 
 }  // namespace srf_point_cloud_reconstruction

@@ -41,6 +41,21 @@ SRF_TEST(esdf_distance_gpu_matches_cpu) {
     }
 }
 
+SRF_TEST(esdf_drops_only_small_pieces_that_float_in_seen_space) {
+  using srf_point_cloud_reconstruction::EsdfCell;
+  const std::array<int, 3> size{20, 20, 20};
+  std::vector<EsdfCell> cells(8000, EsdfCell::kFree);
+  const auto at = [&](std::size_t x, std::size_t y, std::size_t z) -> EsdfCell& { return cells[x + 20 * (y + 20 * z)]; };
+  at(3, 3, 3) = at(4, 4, 4) = EsdfCell::kOccupied;  // 모서리로만 이어진 두 칸: 떠 있다
+  at(10, 3, 3) = EsdfCell::kOccupied, at(11, 3, 3) = EsdfCell::kUnobserved;  // 뒤를 못 봤다
+  at(0, 10, 10) = EsdfCell::kOccupied;                                       // 상자 끝
+  for (std::size_t z = 5; z < 15; ++z) at(15, 15, z) = EsdfCell::kOccupied;  // 막대 10 칸
+  srf_point_cloud_reconstruction::drop_floating(cells, size, 10);
+  CHECK(at(3, 3, 3) == EsdfCell::kFree && at(4, 4, 4) == EsdfCell::kFree);
+  CHECK(at(10, 3, 3) == EsdfCell::kOccupied && at(0, 10, 10) == EsdfCell::kOccupied);
+  CHECK(at(15, 15, 5) == EsdfCell::kOccupied && at(15, 15, 14) == EsdfCell::kOccupied);
+}
+
 SRF_TEST(esdf_cells_tell_unseen_from_free) {
   TsdfOptions options;
   options.device = "cpu";

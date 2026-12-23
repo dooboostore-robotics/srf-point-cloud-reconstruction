@@ -23,6 +23,9 @@ struct EsdfBox {  // 칸 번호 (TSDF 와 같은 격자): low 부터 size 개씩
 [[nodiscard]] std::vector<EsdfCell> label_cells(const TsdfVoxels& voxels, const FreeSpace& space, const EsdfBox& box);
 // 지도에서 곧장: 상자에 걸친 블록만 읽는다. min_weight: 이보다 덜 잰 칸은 재지 않은 것으로 (표면을 그릴 때의 하한과 따로 둔다). carve_free_space 가 꺼져 있으면 잰 칸 밖은 다 못 본 칸이다
 [[nodiscard]] std::vector<EsdfCell> label_cells(const TsdfMap& map, const EsdfBox& box, float min_weight);
+// 떠 있는 작은 물체 조각을 빈 칸으로 (깊이 카메라의 헛것 — 한 번 잘못 맞춘 점): 26 이웃으로 이어진 것이 smallest 칸보다 작고, 닿은 이웃이 모두 비었다고 본 칸일 때만.
+//   못 본 칸 · 상자 끝에 닿은 조각은 남긴다 (더 큰 물체의 보인 끝일 수 있다)
+void drop_floating(std::vector<EsdfCell>& cells, const std::array<int, 3>& size, std::size_t smallest);
 
 // 칸 가운데에서 가장 가까운 site 칸의 가운데까지 (m, 그 칸이면 0). 상자 안에 site 가 없으면 무한대. 정확한 유클리드 거리 (Felzenszwalb · Huttenlocher 2012, 축마다 한 번)
 [[nodiscard]] std::vector<float> distance_to(const std::vector<EsdfCell>& cells, EsdfCell site, const std::array<int, 3>& size, double voxel_size);

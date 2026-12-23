@@ -1,8 +1,9 @@
-// 메시 토픽 (nvblox_msgs/Mesh): 받는 쪽이 있을 때만 · 처음은 전체 (clear), 그 뒤는 바뀐 블록만 · 없어진 블록은 빈 것으로 · 비우기와 resend_mesh
+// 메시 토픽 (nvblox_msgs/Mesh): 받는 쪽이 있을 때만 · 처음은 전체 (clear), 그 뒤는 바뀐 블록만 · 없어진 블록은 빈 것으로 · 비우기 · 나중에 붙은 화면은 get_mesh
 #include <array>
 #include <chrono>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -28,15 +29,31 @@ std::vector<std::array<float, 3>> walls(bool left) {  // 카메라 앞 1 m: 가�
   return points;
 }
 
-struct Viewer {  // 화면이 하는 대로 모은다
+struct Viewer {  // 화면이 하는 대로 모은다 (srf_viz BlockMesh 와 같은 규칙)
   std::mutex mutex;
+  std::optional<std::vector<msgs::nvblox_msgs::Mesh>> waited;  // get_mesh 의 답을 기다리는 동안 온 것
   std::map<Key, std::size_t> blocks;  // 블록 → 삼각형 수
   std::size_t messages = 0, clears = 0, last_blocks = 0;
   std::uint32_t seq = 0;
   bool gap = false;
   void take(const msgs::nvblox_msgs::Mesh& m) {
     std::lock_guard<std::mutex> lock(mutex);
+    if (m.clear) waited.reset();
+    if (waited) return waited->push_back(m);
+    put(m);
+  }
+  std::size_t join(const msgs::nvblox_msgs::Mesh& whole) {  // get_mesh 의 답 → 기다리는 동안 온 것 가운데 새 것의 수
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!waited) return 0;
+    const auto later = *std::exchange(waited, std::nullopt);
+    put(whole);
+    std::size_t newer = 0;
+    for (const auto& m : later) newer += m.seq > seq, put(m);
+    return newer;
+  }
+  void put(const msgs::nvblox_msgs::Mesh& m) {
     if (m.clear) blocks.clear(), ++clears;
+    else if (m.seq <= seq) return;
     else if (m.seq != seq + 1) gap = true;
     seq = m.seq, ++messages, last_blocks = m.blocks.size();
     for (std::size_t i = 0; i < m.blocks.size(); ++i) {
@@ -77,9 +94,9 @@ SRF_TEST(reconstruction_sends_the_mesh_in_changed_blocks_only_to_who_listens) {
   statics.send_transform(identity);
   double stamp = 1.0;
   std::uint64_t given = 0;
-  const auto look = [&](bool left, int frames) {
+  const auto look = [&](bool left, int frames, const std::string& camera = "camera") {
     for (int k = 0; k < frames; ++k, stamp += 0.5) {
-      io.publish("in", make_cloud(walls(left), {}, "camera", stamp));
+      io.publish("in", make_cloud(walls(left), {}, camera, stamp));
       ++given;
       CHECK(settles([&] { return node.stats().clouds >= given; }));
     }
@@ -110,14 +127,46 @@ SRF_TEST(reconstruction_sends_the_mesh_in_changed_blocks_only_to_who_listens) {
     in_parts = first.blocks;
   }
 
-  const auto resend = io.call_service<msgs::TriggerRequest, msgs::TriggerResponse>("pcr/resend_mesh", {});
-  CHECK(resend.success);
-  CHECK(settles([&] { return first.count(&Viewer::clears) == 2 && first.triangles() == node.stats().mesh_triangles; }));
+  // 나중에 붙은 화면: 부른 쪽만 전체를 받고, 먼저 있던 화면에는 아무것도 더 안 간다
+  const std::size_t before = first.count(&Viewer::messages);
+  const auto whole = io.call_service<msgs::Empty, msgs::nvblox_msgs::Mesh>("pcr/get_mesh", {});
+  CHECK(whole.clear && whole.seq == first.seq);
+  Viewer second;
+  second.waited.emplace();
+  CHECK_EQ(std::size_t{0}, second.join(whole));
+  CHECK(in_parts == second.blocks);
+  CHECK_EQ(before, first.count(&Viewer::messages));
 
-  {
-    std::lock_guard<std::mutex> lock(first.mutex);
-    CHECK(in_parts == first.blocks);
+  // 부르는 사이에 바뀐 것: 구독 → get_mesh → 더 새 것만. 어느 때에 불러도 먼저 있던 화면과 같아진다
+  std::size_t during = 0;
+  for (int turn = 0; turn < 6; ++turn) {
+    Viewer late;
+    late.waited.emplace();
+    auto joining = io.subscribe<msgs::nvblox_msgs::Mesh>(kTopic, [&](const msgs::nvblox_msgs::Mesh& m) { late.take(m); });
+    msgs::TransformStamped place = identity;  // 처음 보는 곳: 반드시 새 블록이 생긴다
+    place.child_frame_id = "camera" + std::to_string(turn), place.transform.translation.y = 2.0 * (turn + 1);
+    statics.send_transform(place);
+    std::thread moving([&] { look(true, 12, place.child_frame_id); });
+    if (turn % 3 == 0) CHECK(settles([&] { std::lock_guard<std::mutex> lock(late.mutex); return !late.waited->empty(); }));  // 답보다 먼저 온 것이 있다: 답에 이미 들어 있으면 버린다
+    auto answer = io.call_service<msgs::Empty, msgs::nvblox_msgs::Mesh>("pcr/get_mesh", {});
+    if (turn % 3 == 1) CHECK(settles([&] { std::lock_guard<std::mutex> lock(late.mutex); return !late.waited->empty() && late.waited->back().seq > answer.seq; }));  // 답이 오는 동안 바뀌었다
+    during += late.join(answer);
+    moving.join();
+    CHECK(settles([&] { return !node.stats().mesh_busy && first.triangles() == node.stats().mesh_triangles && late.triangles() == node.stats().mesh_triangles; }));
+    joining.cancel();
+    std::scoped_lock lock(first.mutex, late.mutex);
+    CHECK(!late.gap && late.blocks == first.blocks && late.seq == first.seq);
   }
+  CHECK(during >= 2);
+  CHECK_EQ(std::size_t{1}, first.count(&Viewer::clears));
+
+  // 다 끊었다가 다시 붙으면 처음부터 (들고 있던 것을 비운다)
+  watching.cancel();
+  look(true, 4);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK((io.call_service<msgs::Empty, msgs::nvblox_msgs::Mesh>("pcr/get_mesh", {}).blocks.empty()));
+  watching = io.subscribe<msgs::nvblox_msgs::Mesh>(kTopic, [&](const msgs::nvblox_msgs::Mesh& m) { first.take(m); });
+  CHECK(settles([&] { return first.count(&Viewer::clears) == 2 && !node.stats().mesh_busy && first.triangles() == node.stats().mesh_triangles; }));
 
   CHECK((io.call_service<msgs::TriggerRequest, msgs::TriggerResponse>("pcr/reset", {}).success));
   CHECK(settles([&] { return first.triangles() == 0; }));  // 비우면 화면도 빈다

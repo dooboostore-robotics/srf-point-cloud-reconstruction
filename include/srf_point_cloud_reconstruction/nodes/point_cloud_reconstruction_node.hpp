@@ -37,7 +37,7 @@
 //   max_range_m 3.0 (카메라에서 이보다 먼 점은 표면으로 쌓지 않는다), clear_range_m 0 (이 거리까지의 먼 점은 그 앞 칸을 비우는 데만 쓴다 —
 //   옮겨진 물체의 자국이 뒤의 먼 벽을 볼 때 지워진다. max_range_m 이하 = 끔), integrate_period 0.2 (s, 클라우드를 쌓는 간격),
 //   mesher "surface_nets" (메시 리스너에 줄 표면 메시를 만드는 방법: surface_nets · marching_cubes — surface_mesher.hpp),
-//   mesh_topic "point_cloud_reconstruction/mesh" (색 있는 면, nvblox_msgs/Mesh: 바뀐 블록만, 새로 붙은 쪽이 있으면 전체. 받는 쪽이 있을 때만 만든다),
+//   mesh_topic "point_cloud_reconstruction/mesh" (색 있는 면, nvblox_msgs/Mesh: 바뀐 블록만, 받는 쪽이 있을 때만 만든다. 나중에 붙은 쪽은 구독한 뒤 서비스 <노드>/get_mesh 로 전체를 받고 그 seq 보다 새 것만 넣는다),
 //   enable_mesh · enable_objects · enable_floor true (토픽 스위치. objects 와 floor 를 다 끄면 물체를 찾지도 않는다),
 //   enable_reintegration true (loop 를 닫아 고친 자세 (map_path_topic "map_path", nav_msgs/Path) 가 오면 갖고 있던 장들로 처음부터 다시 쌓는다 — cloud_history.hpp),
 //   reintegration_memory_mb 500 (갖고 있는 장의 상한, 넘으면 덜 움직인 장부터 뺀다), base_frame "base_footprint" (그 자세들이 가리키는 frame),
@@ -126,6 +126,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   void points_loop();
   void integrate_loop();
   [[nodiscard]] bool mesh_wanted();
+  [[nodiscard]] bool mesh_subscribed();
   [[nodiscard]] bool mesh_due();
   void request_mesh(const TsdfMap& map, double stamp);
   void mesh_loop();
@@ -180,15 +181,27 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
     TsdfVoxels voxels;
     std::vector<std::array<int, 3>> redo;    // 새로 쓸 블록. 비었으면 전체
     std::shared_ptr<const FreeSpace> space;  // fill_holes 가 full 일 때만
-    bool clear = false;                      // 받는 쪽이 갖고 있던 것을 버리게
+    bool publish = false;                    // 토픽을 구독한 쪽이 있다
+    bool clear = false;                      // 아무도 안 받다가 처음이다: 전체를, 받는 쪽이 갖고 있던 것을 버리게
     std::string mesher;
     double stamp = 0.0, fill = 0.0, lambda = 0.5, mu = -0.53;
     int smooth = 0;
   };
   std::optional<MeshJob> mesh_job_;  // (mutex_)
   bool mesh_clear_ = false;          // 화면의 면을 비우고 처음부터 (mutex_)
-  std::atomic<bool> resend_mesh_{false};
-  std::atomic<std::size_t> mesh_receivers_{0};  // 마지막 메시를 받은 쪽의 수
+  struct ShownMesh {  // 토픽으로 낸 것을 다 받은 화면이 갖고 있을 면 = get_mesh 의 답. 구독한 쪽이 없으면 비운다
+    struct Block {
+      srf_engine::msgs::nvblox_msgs::MeshBlock mesh;
+      std::uint64_t look = 0;
+      std::size_t filled = 0;  // 채운 삼각형
+    };
+    std::map<std::array<std::int32_t, 3>, Block> blocks;
+    srf_engine::msgs::Header header;
+    float block_size_m = 0.0F;
+    std::uint32_t seq = 0;  // 마지막으로 낸 메시지
+  } shown_;
+  mutable std::mutex shown_mutex_;
+  bool mesh_published_ = false;  // 마지막 메시를 토픽으로도 냈다 (worker_ 만)
   std::string mesh_fill_text_, mesh_look_;      // 마지막 메시의 fill_holes · 만드는 방법 모두 (worker_ 만)
   std::uint64_t mesh_revision_ = 0;             // 마지막 메시가 담은 지도 (TsdfMap::revision), 0 = 다음은 전체 (worker_ 만)
   SurfaceCache surface_cache_;                  // (worker_ 만)
