@@ -298,6 +298,8 @@ void PointCloudReconstructionNode::publish_status() {
   srf_engine::msgs::DiagnosticArray array;
   array.header.stamp = now();
   array.status.push_back(std::move(status));
+  const bool fine = now_stats.trouble.empty();
+  array.status.push_back({static_cast<std::int8_t>(fine ? 0 : 1), name() + ": 3D 지도", fine ? "ok" : now_stats.trouble, context().name(), {{"device", now_stats.device}}});  // 화면의 3D 지도에 보인다 (srf-map)
   publish(srf_engine::DIAGNOSTICS_TOPIC_NAME, std::move(array));
 }
 
@@ -398,6 +400,7 @@ double PointCloudReconstructionNode::publish_surface(const TsdfMap& map, double 
   const auto ms_since = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
   auto t0 = Clock::now();
   const auto surface = surface_cache_.update(map, static_cast<int>(smooth_.value()), smooth_lambda_.value(), smooth_mu_.value());  // 다듬은 표면 하나로 바닥 · 물체 · surface 토픽을 낸다
+  if (map.lost()) return 0.0;  // 장치가 죽어 빈 것이 왔다: 화면은 마지막 것을 그대로 두고, integrate_loop 이 다시 쌓는다
   std::shared_ptr<const MapMask> mask;
   std::shared_ptr<const TsdfSurface> loaded;
   {
@@ -524,6 +527,10 @@ void PointCloudReconstructionNode::request_mesh(const TsdfMap& map, double stamp
     job.redo = dilate(changed, kRedoRings);
     job.voxels = map.voxels(dilate(changed, kContextRings));
   }
+  if (map.lost()) {  // 다음에 전체부터
+    mesh_published_ = false, mesh_revision_ = 0;
+    return;
+  }
   mesh_revision_ = map.revision(), mesh_look_ = look;
   mesh_at_ = stamp;
   {
@@ -633,10 +640,35 @@ void PointCloudReconstructionNode::integrate_loop() {
   struct Rebuild {       // loop 뒤 고친 자세로 다시 쌓는 중인 지도 — 다 되면 map 과 바꾼다 (그때까지 화면은 옛 지도)
     std::unique_ptr<TsdfMap> map;
     std::size_t next = 0;  // 앞에서부터 넣은 장 수
+    bool lost = false;     // loop 때문이 아니라 장치가 죽어 map 을 잃었다: 다 될 때까지 map 의 표면을 내지 않는다
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   };
   std::unique_ptr<Rebuild> rebuild;
+  std::string gone;  // 장치가 죽어 지도를 잃었고 되살릴 장도 없다: 그 까닭 (비우거나 다시 쌓을 때까지)
   const auto limit = [this] { return static_cast<std::size_t>(reintegration_memory_mb_.value() * 1e6); };
+  const auto start_rebuild = [&] {
+    rebuild = std::make_unique<Rebuild>();
+    rebuild->map = std::make_unique<TsdfMap>(map->options());  // 앞서 cpu 로 바뀌었어도 고른 장치부터 다시: 메모리가 비었으면 돌아간다
+    rebuild->map->carve_free_space(map->carves_free_space());
+  };
+  // 장치의 탈을 본다: 잃었으면 갖고 있던 장으로 다시 쌓기 시작하고, 달라진 것을 진단과 로그에
+  const auto watch_device = [&] {
+    if (map && map->lost()) {
+      map->found();
+      if (history.shots().empty()) gone = map->fault();
+      else if (!rebuild) start_rebuild();
+      if (rebuild) rebuild->lost = true;
+    }
+    std::string trouble = !gone.empty() ? "GPU 가 실패해 그때까지의 지도를 잃었다 — " + gone : rebuild && rebuild->lost ? "GPU 가 실패해 지도를 다시 쌓는 중 — " + map->fault() : map && !map->fault().empty() ? "cpu 로 바뀌었다 — " + map->fault() : "";
+    std::string before;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (map) stats_.device = map->backend_name();
+      stats_.reintegrating = rebuild != nullptr;
+      before = std::exchange(stats_.trouble, trouble);
+    }
+    if (!trouble.empty() && trouble != before) logger().warn("PointCloudReconstructionNode: %s", trouble.c_str());
+  };
   // 옛 장을 count 개까지 넣는다. 다 넣었으면 바꾸고 표면을 낸다
   const auto advance = [&](std::size_t count) {
     const auto& shots = history.shots();
@@ -644,13 +676,18 @@ void PointCloudReconstructionNode::integrate_loop() {
       const auto& old = shots[rebuild->next];
       const auto pose = history.corrected(rebuild->next);
       for (const auto& [cloud_from_view, bytes] : old.views) rebuild->map->integrate(TsdfView::unpack(bytes), srf_engine::math::compose(pose, cloud_from_view), old.stamp);
+      if (rebuild->map->lost()) {  // 이 장치도 죽었다. 이제 cpu 다: 처음부터
+        rebuild->map->found(), rebuild->next = 0;
+        return;
+      }
     }
     if (rebuild->next < shots.size()) return;
     history.settle();
     map = std::move(rebuild->map);
     surface_cache_.clear(), mesh_revision_ = 0;
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - rebuild->start).count(), stamp = shots.back().stamp;
-    rebuild.reset();
+    const char* why = rebuild->lost ? "잃은 지도를" : "loop 뒤 고친 자세로";
+    rebuild.reset(), gone.clear();
     history.thin(limit());
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -662,13 +699,14 @@ void PointCloudReconstructionNode::integrate_loop() {
     mesh_at_ = -1e9;
     const double surface_s = publish_surface(*map, stamp, 0.0);
     surfaced_at = stamp, surface_period = std::max(1.0, 2.0 * surface_s), unsurfaced = false;
-    logger().info("PointCloudReconstructionNode: loop 뒤 고친 자세로 다시 쌓았다 — %zu 장 · %.1f s · 보관 %.0f MB", shots.size(), took, static_cast<double>(history.bytes()) * 1e-6);
+    logger().info("PointCloudReconstructionNode: %s 다시 쌓았다 — %zu 장 · %.1f s · 보관 %.0f MB", why, shots.size(), took, static_cast<double>(history.bytes()) * 1e-6);
   };
   std::vector<std::array<float, 3>> points;
   std::vector<std::array<std::uint8_t, 3>> colors;
   std::optional<srf_engine::msgs::Transform> floor_fix;  // 마지막으로 찾은 바닥 보정과 그 시각
   double floor_fix_at = -1.0;
   while (true) {
+    watch_device();
     srf_engine::msgs::PointCloud2 cloud;
     double pose_timeout = kPoseTimeout;
     {
@@ -689,7 +727,7 @@ void PointCloudReconstructionNode::integrate_loop() {
       if (closing_) return;
       if (reset_) {  // 비우고 빈 표면 · 물체를 바로 낸다 (화면 · 형태 마커가 따라 지워진다). 다음 클라우드에 처음부터
         reset_ = false, unsurfaced = false;
-        map.reset(), rebuild.reset(), history.clear(), pending_path_.reset();
+        map.reset(), rebuild.reset(), history.clear(), gone.clear(), pending_path_.reset();
         surface_cache_.clear(), mesh_revision_ = 0;
         stats_.history_shots = stats_.history_bytes = 0, stats_.reintegrating = false;
         stats_.blocks = stats_.surface = stats_.objects = 0;
@@ -722,11 +760,7 @@ void PointCloudReconstructionNode::integrate_loop() {
         const auto path = std::move(*pending_path_);
         pending_path_.reset();
         lock.unlock();
-        if (map && history.correct(path) && history.moved()) {
-          rebuild = std::make_unique<Rebuild>();
-          rebuild->map = std::make_unique<TsdfMap>(map->options());
-          rebuild->map->carve_free_space(map->carves_free_space());
-        }
+        if (map && history.correct(path) && history.moved()) start_rebuild();
         lock.lock();
         stats_.reintegrating = rebuild != nullptr;
         continue;
@@ -795,7 +829,7 @@ void PointCloudReconstructionNode::integrate_loop() {
         map->options().max_weight != options.max_weight || map->options().decay_half_life != options.decay_half_life ||
         map->options().max_range != options.max_range || map->options().clear_range != options.clear_range || map->options().occluded_clear != options.occluded_clear || map->options().device != options.device ||
         map->options().depth_noise != options.depth_noise || map->options().min_weight != options.min_weight || map->options().min_view_angle != options.min_view_angle || map->options().weight_by_range != options.weight_by_range) {
-      map = std::make_unique<TsdfMap>(options);  // 값이 바뀌면 처음부터
+      map = std::make_unique<TsdfMap>(options), gone.clear();  // 값이 바뀌면 처음부터
       surface_cache_.clear(), mesh_revision_ = 0;
       if (rebuild) rebuild->map = std::make_unique<TsdfMap>(options), rebuild->next = 0;
       logger().info("PointCloudReconstructionNode: TSDF %s · voxel %.3f m · truncation %.3f m", map->backend_name().c_str(), options.voxel_size,
@@ -836,6 +870,7 @@ void PointCloudReconstructionNode::integrate_loop() {
       if (fit_found) stats_.floor_fit_dz = fit_dz, stats_.floor_fit_tilt_deg = fit_tilt;
       else if (stats_.floor_fit) ++stats_.floor_fit_misses;
       surface_now = !(slow || !pending_tsdf_.empty()) || std::abs(cloud.header.stamp - surfaced_at) >= surface_period;
+      if (rebuild && rebuild->lost) surface_now = false;  // 방금 다시 시작한 map 은 거의 비었다
       if (!surface_now) ++stats_.clouds, unsurfaced = true, last_stamp = cloud.header.stamp;
     }
     if (!surface_now) continue;

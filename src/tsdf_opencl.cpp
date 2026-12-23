@@ -174,8 +174,10 @@ class OpenClBackend final : public TsdfBackend {
     cl_mem bigger = clCreateBuffer(context_, CL_MEM_READ_WRITE, bytes, nullptr, &status);
     check(status, "clCreateBuffer voxels");
     if (voxels_ != nullptr) {
-      check(clEnqueueCopyBuffer(queue_, voxels_, bigger, 0, 0, voxel_bytes_, 0, nullptr, nullptr), "copy voxels");
-      check(clFinish(queue_), "clFinish");
+      status = clEnqueueCopyBuffer(queue_, voxels_, bigger, 0, 0, voxel_bytes_, 0, nullptr, nullptr);  // NVIDIA 는 처음 쓸 때 잡는다: 모자라면 여기서 안다
+      if (status == CL_SUCCESS) status = clFinish(queue_);
+      if (status != CL_SUCCESS) clReleaseMemObject(bigger);  // 옛 것은 그대로 두어 읽어 갈 수 있게
+      check(status, "copy voxels");
       clReleaseMemObject(voxels_);
     }
     voxels_ = bigger;

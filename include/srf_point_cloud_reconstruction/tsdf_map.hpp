@@ -125,6 +125,11 @@ class TsdfMap {
   [[nodiscard]] std::size_t blocks() const { return blocks_.size(); }
   [[nodiscard]] const TsdfOptions& options() const { return options_; }
   [[nodiscard]] const std::string& backend_name() const { return backend_name_; }
+  // 장치를 못 쓰게 된 까닭 ("" = 탈이 없다): 켤 때 골라 둔 장치를 못 썼거나, 도중에 실패했다. 도중이면 쌓은 것을 cpu 로 옮겨 잇는다 (늦어도 다음 장에)
+  [[nodiscard]] const std::string& fault() const { return fault_; }
+  // 장치가 죽어 쌓은 것을 못 읽었다: 지도는 그 장부터 새로 쌓인다. 갖고 있던 장으로 되살리기는 부르는 쪽의 몫이고, 알았으면 found()
+  [[nodiscard]] bool lost() const { return lost_; }
+  void found() { lost_ = false; }
 
  private:
   // 측정 방향 격자의 칸마다: 물체 끝에서 늘어진 점을 버리고 (min_view_angle), 가중치 (weight_by_range) 를 정한다
@@ -132,6 +137,8 @@ class TsdfMap {
   // 방향 격자 + 자세 → 장치가 받는 한 장
   [[nodiscard]] tsdf::TsdfFrame frame_of(const TsdfView& view, const srf_engine::msgs::Transform& map_from_camera, bool clear_only) const;
 
+  [[nodiscard]] bool on_cpu() const;
+  void move_to_cpu(const std::vector<int>& fresh);
   [[nodiscard]] std::vector<int> slots_of(const std::vector<Block>& blocks) const;
   [[nodiscard]] TsdfSurface surface_of(const std::vector<int>& slots) const;
   [[nodiscard]] TsdfVoxels voxels_of(const std::vector<int>& slots) const;
@@ -140,6 +147,8 @@ class TsdfMap {
   std::unique_ptr<FreeSpace> space_;  // carve_free_space 를 켰을 때만
   std::unique_ptr<tsdf::TsdfBackend> backend_;
   std::string backend_name_;
+  mutable std::string fault_;  // const 인 읽기에서도 실패를 안다
+  mutable bool lost_ = false;
   std::unordered_map<std::uint64_t, int> blocks_;  // 블록 번호 → 슬롯
   std::vector<std::array<int, 3>> slot_blocks_;     // 슬롯 → 블록 번호
   std::vector<int> free_slots_;

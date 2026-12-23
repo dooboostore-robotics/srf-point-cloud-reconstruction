@@ -92,7 +92,9 @@ void EsdfNode::loop() {
       reset();
     }
     camera = t, last = stamp;
+    const bool fine = map_->fault().empty();
     map_->integrate(points, {}, pose, stamp);
+    if (fine && !map_->fault().empty()) logger().warn("Esdf: 지도를 cpu 로 바꿨다%s — %s", map_->lost() ? " (그때까지의 것은 잃었다)" : "", map_->fault().c_str());
     stamp_ = stamp;
   }
 }

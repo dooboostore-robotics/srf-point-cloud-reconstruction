@@ -2,10 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -33,6 +33,7 @@ constexpr double kMinStep = 0.001;  // 방향 격자 한 칸의 하한 (기울�
 constexpr int kMaxCells = 1024;  // 한 변 상한 (넓은 화각이면 칸을 키운다)
 
 std::unique_ptr<tsdf::TsdfBackend> choose_backend(const std::string& want, std::string& log) {
+  if (tsdf::backend_for_tests) return tsdf::backend_for_tests();
   if (want != "auto" && want != "cuda" && want != "gpu" && want != "mps" && want != "cpu") log += "device '" + want + "' 는 모른다 (auto 로) · ";
 #ifdef SRF_ENGINE_HAS_OPENCL
   if (want != "cpu") {
@@ -51,7 +52,28 @@ TsdfMap::TsdfMap(TsdfOptions options) : options_(std::move(options)) {
   std::string log;
   backend_ = choose_backend(options_.device, log);
   backend_name_ = backend_->name();
-  if (!log.empty()) std::fprintf(stderr, "[tsdf] %s → %s\n", log.c_str(), backend_name_.c_str());
+  if (on_cpu() && (options_.device != "auto" || log.find("실패") != std::string::npos)) fault_ = log;  // auto 인데 GPU 가 없는 기계는 탈이 아니다
+}
+
+bool TsdfMap::on_cpu() const { return backend_name_.starts_with("cpu"); }
+
+// 쌓은 것을 읽어 cpu 로 옮긴다. fresh: 아직 쓰레기 값인 슬롯의 블록은 빼고 (그 장을 다시 쌓을 때 생긴다)
+void TsdfMap::move_to_cpu(const std::vector<int>& fresh) {
+  for (const int slot : fresh) {
+    const auto& b = slot_blocks_[static_cast<std::size_t>(slot)];
+    blocks_.erase(key_of(b[0], b[1], b[2]));
+  }
+  auto kept = voxels();
+  if (kept.blocks.size() != blocks_.size()) {  // 못 읽었다
+    ++revision_;
+    for (const auto& [key, slot] : blocks_) changed_[key] = revision_;
+  }
+  blocks_.clear(), free_slots_.clear();
+  slot_blocks_ = std::move(kept.blocks);
+  for (const auto& b : slot_blocks_) blocks_.emplace(key_of(b[0], b[1], b[2]), static_cast<int>(blocks_.size()));
+  capacity_ = static_cast<int>(slot_blocks_.size());
+  backend_ = tsdf::make_cpu_backend(std::move(kept.data));
+  backend_name_ = backend_->name();
 }
 
 TsdfMap::~TsdfMap() = default;
@@ -186,10 +208,16 @@ std::shared_ptr<const FreeSpace> TsdfMap::free_space() const { return space_ ? s
 void TsdfMap::integrate(const TsdfView& view, const srf_engine::msgs::Transform& map_from_camera, double stamp, bool clear_only) {
   const double size = options_.voxel_size, trunc = options_.truncation, range_max = clear_only ? 0.0 : options_.max_range;
   const double range_clear = std::max(options_.max_range, options_.clear_range);  // range_max 를 넘는 것은 표면을 만들지 않는다
-  try {
-    const bool decayed = !clear_only && options_.decay_half_life > 0.0 && last_stamp_ >= 0.0 && stamp > last_stamp_ && capacity_ > 0;
-    if (decayed)
+  if (!fault_.empty() && !on_cpu()) move_to_cpu({});  // 지난 장 뒤에 표면 · 칸을 못 읽었다
+  std::vector<int> fresh;
+  bool decayed = false;
+  for (int attempt = 0; attempt < 2; ++attempt) try {  // 장치가 실패하면 cpu 로 옮겨 이 장을 한 번 더
+    // shortcut: 커널이 돈 뒤 (빈 블록을 읽다가) 실패하면 이 장이 두 번 들어간다. 가중치 한 장 몫이라 둔다
+    fresh.clear();
+    if (!clear_only && options_.decay_half_life > 0.0 && last_stamp_ >= 0.0 && stamp > last_stamp_ && capacity_ > 0) {
       backend_->decay(static_cast<float>(std::pow(0.5, (stamp - last_stamp_) / options_.decay_half_life)), capacity_);
+      decayed = true;
+    }
     last_stamp_ = stamp;
     if (view.points.empty()) return;  // 쓸 측정이 없다: 아무것도 바꾸지 않는다
 
@@ -203,7 +231,6 @@ void TsdfMap::integrate(const TsdfView& view, const srf_engine::msgs::Transform&
     const double block = size * tsdf::kBlock;
     const auto origin = map_from_camera.translation;
     if (space_ && !clear_only) space_->carve(frame, origin, range_max, range_max);  // 먼 측정으로 먼 칸까지 비우면 (8 m) 거리 치우침이 바닥 밑을 파냈다 (2026-12-23 실물 182236)
-    std::vector<int> fresh;
     for (std::size_t at = 0; at < cells; ++at) {
       const float d = frame.nearest[at];
       if (!std::isfinite(d) || d > range_max) continue;  // 먼 측정 (비우기만) 은 새 블록을 만들지 않는다
@@ -268,14 +295,10 @@ void TsdfMap::integrate(const TsdfView& view, const srf_engine::msgs::Transform&
       blocks_.erase(keys[i]);
       free_slots_.push_back(slots[i]);
     }
-  } catch (const std::exception& error) {  // 장치가 도중에 실패: cpu 로 바꾸고 처음부터 (지도는 잃는다)
-    std::fprintf(stderr, "[tsdf] %s 실패 (%s) → cpu 로 처음부터\n", backend_name_.c_str(), error.what());
-    backend_ = tsdf::make_cpu_backend();
-    backend_name_ = backend_->name();
-    ++revision_;
-    for (const auto& [key, slot] : blocks_) changed_[key] = revision_;
-    blocks_.clear(), slot_blocks_.clear(), free_slots_.clear();
-    capacity_ = 0;
+    return;
+  } catch (const std::exception& error) {
+    fault_ = backend_name_ + ": " + error.what();
+    move_to_cpu(fresh);
   }
 }
 
@@ -321,8 +344,11 @@ TsdfSurface TsdfMap::surface_of(const std::vector<int>& slots) const {
   try {
     return backend_->surface(slots, indices, static_cast<float>(options_.min_weight), static_cast<float>(options_.voxel_size));
   } catch (const std::exception& error) {
-    std::fprintf(stderr, "[tsdf] %s surface 실패: %s\n", backend_name_.c_str(), error.what());
-    return {};
+    fault_ = backend_name_ + ": " + error.what();
+    auto voxels = voxels_of(slots);  // 결과 버퍼를 못 잡았을 수 있다: 칸을 읽어 cpu 로 뽑는다. 다음 장에 지도도 옮긴다
+    std::vector<int> all(voxels.blocks.size());
+    std::iota(all.begin(), all.end(), 0);
+    return tsdf::make_cpu_backend(std::move(voxels.data))->surface(all, voxels.blocks, static_cast<float>(options_.min_weight), static_cast<float>(options_.voxel_size));
   }
 }
 
@@ -355,7 +381,8 @@ TsdfVoxels TsdfMap::voxels_of(const std::vector<int>& slots) const {
   try {
     backend_->read(slots, voxels.data);
   } catch (const std::exception& error) {
-    std::fprintf(stderr, "[tsdf] %s 칸 읽기 실패: %s\n", backend_name_.c_str(), error.what());
+    if (fault_.empty()) fault_ = backend_name_ + ": " + error.what();
+    lost_ = true;
     voxels.blocks.clear(), voxels.data.clear();
   }
   voxels.index();

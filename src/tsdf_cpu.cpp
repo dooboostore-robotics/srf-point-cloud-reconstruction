@@ -88,7 +88,7 @@ void update_voxel(float* v, float cx, float cy, float cz, const TsdfFrame& f) {
 
 class CpuBackend final : public TsdfBackend {
  public:
-  CpuBackend() : threads_(std::max(1U, std::min(16U, std::thread::hardware_concurrency()))) {}
+  explicit CpuBackend(std::vector<float> voxels) : threads_(std::max(1U, std::min(16U, std::thread::hardware_concurrency()))), data_(std::move(voxels)) {}
   [[nodiscard]] std::string name() const override { return "cpu (" + std::to_string(threads_) + " threads)"; }
 
   void resize(int slots) override { data_.resize(static_cast<std::size_t>(slots) * kBlockVoxels * kVoxelFloats, 0.0F); }
@@ -167,6 +167,6 @@ class CpuBackend final : public TsdfBackend {
 
 }  // namespace
 
-std::unique_ptr<TsdfBackend> make_cpu_backend() { return std::make_unique<CpuBackend>(); }
+std::unique_ptr<TsdfBackend> make_cpu_backend(std::vector<float> voxels) { return std::make_unique<CpuBackend>(std::move(voxels)); }
 
 }  // namespace srf_point_cloud_reconstruction::tsdf

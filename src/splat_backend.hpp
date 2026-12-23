@@ -1,6 +1,7 @@
 #pragma once
 
 // SplatTrainer 의 계산 장치 (cpu · OpenCL GPU). splat_trainer.cpp 만 쓴다. 식은 한 벌 (splat_math.inl), 훑는 차례는 splat_render.hpp 와 splat_opencl.cpp 가 같다
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,6 +48,7 @@ std::vector<float> harmonics_turn(const float* rotation, int degree);
 constexpr float kBeta1 = 0.9F, kBeta2 = 0.999F, kAdamEpsilon = 1e-15F;
 
 std::unique_ptr<SplatBackend> make_cpu_backend();
+inline std::function<std::unique_ptr<SplatBackend>()> backend_for_tests;  // 시험이 실패하는 장치를 끼우는 자리 (tsdf_backend.hpp 와 같다)
 #ifdef SRF_ENGINE_HAS_OPENCL
 // want: auto | cuda | gpu | mps. 하나도 안 되면 nullptr, 까닭은 log 에 (tsdf_backend.hpp 와 같다)
 std::unique_ptr<SplatBackend> make_opencl_backend(const std::string& want, std::string& log);

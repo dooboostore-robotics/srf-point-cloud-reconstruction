@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 
+#include "splat_backend.hpp"
 #include "srf_engine/cloud_io.hpp"
 #include "srf_engine/context.hpp"
 #include "srf_engine/qos.hpp"
@@ -90,17 +91,101 @@ struct World {
       if (v.key == key) return std::atoi(v.value.c_str());
     return -1;
   }
-  void path() {
+  void path(double from = 1e9) {  // every pose since then was at the origin (just the last one by default)
     msgs::Path m;
     m.header = {stamp, "map"};
-    msgs::PoseStamped at;
-    at.header = {stamp, "map"};
-    m.poses.push_back(at);
+    for (double t = std::min(from, stamp); t < stamp + 0.1; t += 0.2) {
+      msgs::PoseStamped at;
+      at.header = {t, "map"};
+      m.poses.push_back(at);
+    }
     node.publish("map_path", m, srf_engine::QOS_LATCHED);
   }
 };
 using srf_point_cloud_reconstruction::GaussianSplattingNode;
+
+namespace splat = srf_point_cloud_reconstruction::splat;
+enum Full { kRoom, kNoRoomForPhotos, kNoRoomForSplats, kDead };
+std::atomic<int> full{kRoom}, held{0};  // held: GPU 메모리를 쥐고 있는 장치 수
+
+// A GPU that runs out: like the real one, load gives the old values up before it asks for more
+class SmallGpu final : public splat::SplatBackend {
+ public:
+  SmallGpu() { ++held; }
+  ~SmallGpu() override { --held; }
+  std::string name() const override { return "small gpu"; }
+  void add(const splat::Photo& photo) override { fail(kNoRoomForPhotos), cpu_->add(photo); }
+  void remove(std::size_t photo) override { cpu_->remove(photo); }
+  void depth(std::size_t photo, std::vector<std::uint16_t>& mm) const override { fail(kDead), cpu_->depth(photo, mm); }
+  void load(const splat::Values& values) override { lost_ = full == kNoRoomForSplats, fail(kNoRoomForSplats), cpu_->load(values); }
+  void save(splat::Values& values) const override {
+    if (lost_) throw std::runtime_error("the values are gone");
+    fail(kDead), cpu_->save(values);
+  }
+  void moved(std::vector<float>& sums) const override { cpu_->moved(sums); }
+  void draw(const splat::Camera<float>& camera, int degree, std::vector<float>& picture) override { fail(kDead), cpu_->draw(camera, degree, picture); }
+  double learn(std::size_t photo, const splat::Camera<float>& camera, int degree, const std::array<float, 3>& gain, const splat::Weights& weights, std::array<float, 3>& pull) override {
+    return fail(kDead), cpu_->learn(photo, camera, degree, gain, weights, pull);
+  }
+  void gradient(std::vector<float>& out) const override { cpu_->gradient(out); }
+  void adjust(const std::vector<float>& rates, int count) override { cpu_->adjust(rates, count); }
+
+ private:
+  static void fail(int kind) {
+    if (full == kind || full == kDead) throw std::runtime_error("CL_MEM_OBJECT_ALLOCATION_FAILURE");
+  }
+  std::unique_ptr<splat::SplatBackend> cpu_ = splat::make_cpu_backend();
+  bool lost_ = false;
+};
+struct SmallGpus {  // while this lives, trainers learn on a SmallGpu
+  SmallGpus() { full = kRoom, splat::backend_for_tests = [] { return std::make_unique<SmallGpu>(); }; }
+  ~SmallGpus() { full = kRoom, splat::backend_for_tests = nullptr; }
+};
 }  // namespace
+
+// The splats give way: when the GPU is full they stop and give all of it back to SLAM and the map, but what was learned can still be saved
+SRF_TEST(gaussian_splatting_node_gives_the_gpu_back_when_it_is_full) {
+  for (const int kind : {kNoRoomForPhotos, kNoRoomForSplats, kDead}) {
+    const SmallGpus gpus;
+    srf_engine::Context context;
+    GaussianSplattingNode node(context, "gaussian_splatting", {{"photo_period", 0.1}, {"fill_holes", std::string("none")}});
+    World world(context);
+    for (const std::size_t photos : {1U, 2U, 3U}) CHECK(wait_for([&] { world.send(0.3 * static_cast<double>(photos)), std::this_thread::sleep_for(std::chrono::milliseconds(100)); return node.stats().photos == photos; }));
+    const auto had = node.stats().splats;
+    CHECK(had > 100 && held == 1);
+    full = kind;
+    CHECK(wait_for([&] { world.send(2.0), std::this_thread::sleep_for(std::chrono::milliseconds(100)); return world.status().level == 2; }));
+    CHECK(world.status().message.find("ALLOCATION_FAILURE") != std::string::npos);
+    CHECK(wait_for([&] { return held == 0; }, 2));
+    world.path(10.2);  // a loop closed after it stopped: the photos still move with the map
+    const auto file = std::filesystem::temp_directory_path() / "srf_gaussian_splatting_full.ply";
+    std::filesystem::remove(file);
+    CHECK_EQ(kind != kDead, (world.node.call_service<msgs::String, msgs::Bool>("gaussian_splatting/save", {file.string()}).data));
+    srf_point_cloud_reconstruction::Splats saved;
+    if (kind != kDead) CHECK(srf_point_cloud_reconstruction::read_splats(file.string(), saved) && saved.size() >= had);
+    full = kRoom;
+    CHECK((world.node.call_service<msgs::TriggerRequest, msgs::TriggerResponse>("gaussian_splatting/reset", {}).success));
+    CHECK(wait_for([&] { world.send(0.3), std::this_thread::sleep_for(std::chrono::milliseconds(100)); return node.stats().photos >= 1 && held == 1; }));  // reset starts again on the GPU
+  }
+}
+
+// The GPU can also fill up while the splats grow (every 100 steps from 600 on): what was about to be loaded is kept
+SRF_TEST(splat_trainer_keeps_what_it_learned_when_growing_fails) {
+  const SmallGpus gpus;
+  srf_point_cloud_reconstruction::SplatTrainer trainer({}, {.steps = 20000, .sh_degree = 0, .max_splats = 5000});
+  for (int i = 0; i < 6; ++i) {
+    srf_point_cloud_reconstruction::SplatPhoto photo;
+    photo.camera = lens("camera"), photo.map_from_camera.translation.x = 0.1 * i, photo.map_from_camera.rotation.w = 1.0;
+    photo.image = color(0.0, 0.1 * i), photo.depth = depth(0.0);
+    trainer.add(photo);
+  }
+  full = kNoRoomForSplats;
+  CHECK_THROWS_AS([&] { while (trainer.steps_done() < 700) trainer.step(); }(), std::runtime_error);
+  CHECK_EQ(600, trainer.steps_done());
+  CHECK_EQ(0, held.load());
+  CHECK(trainer.size() > 100 && trainer.splats().size() == trainer.size());
+  CHECK_THROWS_AS(trainer.step(), std::runtime_error);  // the photos' colors are gone
+}
 
 // One picture that does not fit (bytes missing) costs that picture only
 SRF_TEST(gaussian_splatting_node_drops_a_picture_that_does_not_fit) {

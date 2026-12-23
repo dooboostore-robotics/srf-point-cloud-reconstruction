@@ -75,6 +75,7 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
   enable_testing()
   add_executable(srf_point_cloud_reconstruction_tests
     tests/test_tsdf_map.cpp
+    tests/test_tsdf_fallback.cpp
     tests/test_splat_map.cpp
     tests/test_splat_render.cpp
     tests/test_splat_trainer.cpp

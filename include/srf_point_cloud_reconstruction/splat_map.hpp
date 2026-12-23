@@ -82,6 +82,7 @@ class SplatTrainer {
   // SLAM 이 지나온 자세를 고쳤다: 사진마다 새 자세 (넣은 차례). 스플랫은 저를 처음 놓은 사진을 따라간다 (첫 스플랫으로 준 것은 그대로)
   void move(const std::vector<srf_engine::msgs::Transform>& map_from_camera);
   double step();                             // 사진 한 장으로 한 걸음, 그 손실. 사진 · 스플랫이 없으면 std::logic_error
+  void leave_gpu();  // 그만 배우고 GPU 메모리를 다 돌려준다. 배운 것은 PC 에 남아 splats · filled · move · picture 는 된다 (느리다). 사진의 색은 버리므로 step 은 std::runtime_error. 못 읽으면 std::runtime_error
   [[nodiscard]] int steps_done() const;
   [[nodiscard]] int steps_total() const;     // 지금 사진으로 배울 걸음: min(steps, 사진 x 200). 여기까지 하고 사진을 기다리면 된다 (step 이 막지는 않는다)
   [[nodiscard]] std::size_t size() const;    // 지금 스플랫 수

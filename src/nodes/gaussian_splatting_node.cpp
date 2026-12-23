@@ -264,9 +264,20 @@ void GaussianSplattingNode::loop() {
       }
       rest_until = Clock::now() + std::chrono::duration_cast<Clock::duration>(rest);
     } catch (const std::exception& error) {
+      std::string lost;
+      {  // GPU 메모리를 SLAM 과 3D 지도에 돌려준다. 배운 것은 PC 에 남아 저장된다
+        std::lock_guard<std::mutex> lock(trainer_mutex_);
+        try {
+          if (trainer_) trainer_->leave_gpu();
+        } catch (const std::exception&) {
+          trainer_.reset(), lost = " · 배운 스플랫도 잃었다";
+        }
+      }
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        stats_.error = error.what();
+        stats_.error = error.what() + lost;
+        if (trainer_) stats_.splats = trainer_->size(), stats_.device = trainer_->backend_name();
+        else stats_.splats = 0;
       }
       logger().error("GaussianSplattingNode: 멈췄다 — %s (%s/reset 으로 다시 시작)", error.what(), name().c_str());
     }

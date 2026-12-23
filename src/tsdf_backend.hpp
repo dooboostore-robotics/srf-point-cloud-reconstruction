@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -61,7 +62,9 @@ class TsdfBackend {
                                             float voxel_size) = 0;
 };
 
-std::unique_ptr<TsdfBackend> make_cpu_backend();
+std::unique_ptr<TsdfBackend> make_cpu_backend(std::vector<float> voxels = {});  // voxels: 슬롯 0 부터의 칸 값 (read 가 준 것) — 다른 장치에서 옮겨 올 때
+
+inline std::function<std::unique_ptr<TsdfBackend>()> backend_for_tests;  // 시험이 실패하는 장치를 끼우는 자리. 비어 있으면 (늘) 진짜 장치
 
 #ifdef SRF_ENGINE_HAS_OPENCL
 // want: auto | cuda | gpu | mps. 고른 것부터 cuda → gpu → mps 순서로 되는 장치를 쓴다 (NVIDIA = cuda, Apple = mps, 다른 GPU = gpu).

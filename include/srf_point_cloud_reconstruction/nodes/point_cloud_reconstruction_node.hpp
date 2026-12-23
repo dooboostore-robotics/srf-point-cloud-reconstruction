@@ -77,6 +77,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
  public:
   struct Stats {
     std::string device;        // TSDF 를 계산하는 장치 (예: "mps: Apple M1 Max")
+    std::string trouble;       // 그 장치의 탈 ("" = 없다): cpu 로 바뀌었다 · 지도를 잃었다, 까닭까지 — 진단 "<노드>: 3D 지도" 의 글
     std::size_t blocks = 0;    // TSDF 블록 (8x8x8 칸)
     std::size_t surface = 0;   // 그중 표면 칸
     std::size_t objects = 0;   // 바닥 위 물체

@@ -111,6 +111,7 @@ struct SplatTrainer::State {
   SplatOptions options;
   std::unique_ptr<splat::SplatBackend> backend;
   std::string name;
+  bool left = false;  // leave_gpu 뒤
   std::vector<View> views;
   std::vector<std::size_t> order;
   std::vector<std::int32_t> owner;  // 스플랫마다 처음 놓은 사진 (−1 = 처음부터 있던 것): 그 사진이 옮겨지면 같이 간다
@@ -127,6 +128,32 @@ struct SplatTrainer::State {
   void show_solid(Values& values) const {
     const std::size_t columns = static_cast<std::size_t>(splat::columns_of(values.degree));
     for (std::size_t i = 0; i < solid.size(); ++i) values.values[i * columns + 10] = std::max(values.values[i * columns + 10], solid[i]);
+  }
+
+  // 장치에 싣는다. GPU 가 모자라면 (늘리다가 옛 값은 이미 놓았다) 실으려던 것을 cpu 에 두고 던진다
+  void load(const Values& values) {
+    try {
+      backend->load(values);
+    } catch (...) {
+      leave_gpu(values);
+      throw;
+    }
+  }
+
+  // GPU 를 놓는다: 배운 것 (values) 과 사진의 잰 깊이만 PC 로 — 저장 (splats · filled) 에 드는 것
+  void leave_gpu(const Values& values) {
+    auto cpu = splat::make_cpu_backend();
+    if (values.size() > 0) cpu->load(values);
+    for (std::size_t i = 0; i < views.size(); ++i) {
+      splat::Photo photo{views[i].camera.width, views[i].camera.height, {}, {}};
+      try {
+        backend->depth(i, photo.depth);
+      } catch (const std::exception&) {
+        photo.depth.clear();  // 없으면 채울 때 그린 깊이로 본다
+      }
+      cpu->add(photo);
+    }
+    backend = std::move(cpu), name = backend->name(), left = true;
   }
 
   void measure() {
@@ -209,7 +236,7 @@ struct SplatTrainer::State {
     }
     if (next.size() == 0) throw std::runtime_error("SplatTrainer: 스플랫이 모두 지워졌다 (자세 · 카메라 값을 볼 것)");
     count = next.size(), owner = std::move(owned), solid = std::move(opaque);
-    backend->load(next);
+    load(next);
   }
 
   // 아직 덮이지 않은 화소의 깊이에서 첫 스플랫을 만든다 (네 화소마다 하나). 이미 있는 곳은 배운 것을 그대로 둔다
@@ -220,7 +247,7 @@ struct SplatTrainer::State {
     if (count > 0) backend->save(values);
     if (!solid.empty()) {
       Values shown = values;
-      show_solid(shown), backend->load(shown);
+      show_solid(shown), load(shown);
     }
     if (count > 0) backend->draw(camera, degree(), picture);
     values.degree = options.sh_degree;
@@ -247,7 +274,7 @@ struct SplatTrainer::State {
     count = values.size();
     if (!solid.empty()) solid.resize(count, 0.0F);
     owner.resize(count, static_cast<std::int32_t>(views.size()) - 1);  // 방금 넣은 사진
-    backend->load(values);
+    load(values);
   }
 
   void fade() {
@@ -256,7 +283,7 @@ struct SplatTrainer::State {
     const std::size_t columns = static_cast<std::size_t>(splat::columns_of(values.degree));
     solid.clear(), faded = done;
     for (std::size_t i = 10; i < values.values.size(); i += columns) solid.push_back(values.values[i]), values.values[i] = std::min(values.values[i], logit(kFaded)), values.first[i] = values.second[i] = 0.0F;
-    backend->load(values);
+    load(values);
   }
 
   void balance(View& view, const std::array<float, 3>& gradient) {
@@ -302,6 +329,7 @@ SplatTrainer::SplatTrainer(Splats initial, SplatOptions options) : state_(std::m
   if (s.options.device != "cpu") s.backend = splat::make_opencl_backend(s.options.device, log);
 #endif
   if (s.options.device == "cpu") s.backend = splat::make_cpu_backend();
+  if (splat::backend_for_tests) s.backend = splat::backend_for_tests();
   if (s.backend == nullptr) throw std::runtime_error("쓸 수 있는 GPU 가 없다 (" + log + "device " + s.options.device + "). 느려도 cpu 로 배우려면 device 를 cpu 로");  // cpu 는 코어를 다 쓰고도 몇십 배 느리다: 몰래 넘어가지 않는다
   s.name = s.backend->name() + (log.empty() ? "" : " (" + log + ")");
   if (count > 0) s.backend->load(values);
@@ -326,7 +354,14 @@ std::size_t SplatTrainer::add(const SplatPhoto& photo) {
   if (!state_->order.empty()) state_->order.push_back(state_->views.size() - 1);  // 새 사진부터 배운다
   state_->opened = state_->done;
   state_->measure();
-  if (!pixels.depth.empty()) state_->seed(view.camera, pixels);
+  if (!pixels.depth.empty()) try {
+      state_->seed(view.camera, pixels);
+    } catch (...) {  // 이 사진은 안 들어갔다
+      state_->views.pop_back();
+      std::replace(state_->owner.begin(), state_->owner.end(), static_cast<std::int32_t>(state_->views.size()), -1);
+      std::erase(state_->order, state_->views.size());
+      throw;
+    }
   return state_->views.size() - 1;
 }
 
@@ -401,11 +436,12 @@ void SplatTrainer::move(const std::vector<srf_engine::msgs::Transform>& map_from
       for (std::size_t k = 0; k < rest; ++k) to[k] = std::inner_product(from.begin(), from.end(), turn.begin() + static_cast<std::ptrdiff_t>(k * rest), 0.0F);
     }
   }
-  s.backend->load(values);
+  s.load(values);
 }
 
 double SplatTrainer::step() {
   State& s = *state_;
+  if (s.left) throw std::runtime_error("SplatTrainer::step: GPU 를 놓았다 (leave_gpu): 사진의 색이 없다");
   if (s.views.empty()) throw std::logic_error("SplatTrainer::step: 사진이 없다");
   if (s.count == 0) throw std::logic_error("SplatTrainer::step: 스플랫이 없다 (첫 스플랫을 주거나 깊이가 있는 사진을 넣을 것)");
   if (s.order.empty()) {
@@ -429,6 +465,14 @@ double SplatTrainer::step() {
     if (s.done % kFadeEvery == 0 && left >= 2 * kRecover) s.fade();
   }
   return loss;
+}
+
+void SplatTrainer::leave_gpu() {
+  State& s = *state_;
+  if (s.name == "cpu") return;  // 처음부터 cpu 였거나 이미 놓았다
+  Values values;
+  if (s.count > 0) s.backend->save(values);
+  s.leave_gpu(values);
 }
 
 int SplatTrainer::steps_done() const { return state_->done; }
