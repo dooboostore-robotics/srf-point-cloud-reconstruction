@@ -69,7 +69,7 @@ class SurfaceMesher;
 // 메시 다듬기 (Taubin λ|μ): 꼭짓점을 이웃 평균 쪽으로 λ 당기고 μ 로 되민다 — 칸 (1 cm) 계단 · 깊이 잡음으로 튀는 면을 실제처럼 부드럽게,
 //   Laplacian 만 하면 줄어드는 면이 제자리에 남는다 (|μ| 가 λ 보다 조금 커야 한다). 번 수만큼, 법선은 다듬은 삼각형으로 다시 구한다. 0 = 그대로
 void smooth_mesh(TsdfMesh& mesh, int iterations, double lambda = 0.5, double mu = -0.53);
-// 작은 구멍 덮기: 경계 고리 (한 삼각형만 쓰는 모서리의 고리) 가운데 그것을 담는 공의 지름이 diameter (m) 보다 작은 것만 막는다. 0 = 안 한다. (Open3D fill_holes 의 hole_size 는 반지름이다)
+// 작은 구멍 덮기: 경계 고리 (반대 방향의 짝이 없는 모서리의 고리) 가운데 그것을 담는 공의 지름이 diameter (m) 보다 작은 것만 막는다. 0 = 안 한다. (Open3D fill_holes 의 hole_size 는 반지름이다)
 //   꼭짓점은 새로 안 만든다 (색은 둘레의 것이 이어진다). 떨어진 조각의 바깥 둘레는 구멍이 아니라 그대로 둔다. 보여 주기만 할 것 — 못 본 곳을 본 것처럼 만든다: 덮은 삼각형은 TsdfMesh::filled 로 가른다
 void fill_holes(TsdfMesh& mesh, double diameter);
 // 표면 칸 점도 같은 식으로 (이웃 = 둘레 26 칸에 든 점) — 바닥 높이 · 기울기 추정과 물체 상자 (바닥에서 솟은 높이) 가 다듬은 표면으로 나온다.

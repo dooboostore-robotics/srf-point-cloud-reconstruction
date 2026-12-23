@@ -433,6 +433,50 @@ SRF_TEST(tsdf_map_fill_holes_closes_only_small_holes) {  // a 1 cm grid with a 4
   CHECK(std::abs(area - 0.0016) < 1e-5);
 }
 
+SRF_TEST(tsdf_map_fill_holes_makes_the_same_triangles_as_the_viewers) {  // the same bumpy sheet and numbers as in srf-viz tests/core/test_hole_fill.cpp and tests/test_hole_fill.mjs; a fin at each corner of the 4 cm hole makes edges of three faces
+  const int side = 60;
+  std::uint32_t seed = 1;
+  srf_point_cloud_reconstruction::TsdfMesh sheet;
+  const auto vertex = [&sheet](double x, double y, double z) {
+    sheet.positions.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)}), sheet.colors.push_back({128, 128, 128});
+    return static_cast<std::uint32_t>(sheet.positions.size() - 1);
+  };
+  std::vector<double> lift(static_cast<std::size_t>(side * side));
+  for (auto& v : lift) seed = seed * 1103515245U + 12345U, v = (seed >> 16) * 0.02 / 65536;
+  for (int y = 0; y < side; ++y)
+    for (int x = 0; x < side; ++x) vertex(x * 0.01, y * 0.01, 0.5 + lift[static_cast<std::size_t>(y * side + x)]);
+  const auto at = [](int x, int y) { return static_cast<std::uint32_t>(y * side + x); };
+  for (int y = 0; y + 1 < side; ++y)
+    for (int x = 0; x + 1 < side; ++x) {
+      if ((x >= 5 && x < 9 && y >= 5 && y < 9) || (x >= 25 && x < 45 && y >= 25 && y < 45) || x == 50 || (x > 50 && y > 3)) continue;
+      sheet.triangles.push_back({at(x, y), at(x + 1, y), at(x + 1, y + 1)}), sheet.triangles.push_back({at(x, y), at(x + 1, y + 1), at(x, y + 1)});
+    }
+  for (const auto& [x, y, away] : {std::array<int, 3>{5, 5, -1}, {9, 5, 1}, {5, 9, -1}, {9, 9, 1}})
+    sheet.triangles.push_back({at(x + away, y), at(x, y), vertex(x * 0.01, y * 0.01, 0.51 + lift[at(x, y)])});
+  sheet.triangles.push_back({at(15, 15), at(16, 16), at(16, 15)});  // a face turned over on itself: its outline must not be covered again
+  srf_point_cloud_reconstruction::recompute_normals(sheet);
+  const auto check = [&sheet](double diameter, std::size_t count, std::uint32_t digest) {
+    auto mesh = sheet;
+    srf_point_cloud_reconstruction::fill_holes(mesh, diameter);
+    std::uint32_t sum = 0;
+    for (std::size_t t = sheet.triangles.size(); t < mesh.triangles.size(); ++t) {
+      std::array<std::uint32_t, 3> v{};
+      for (std::size_t k = 0; k < 3; ++k) {
+        const auto& p = mesh.positions[mesh.triangles[t][k]];
+        v[k] = static_cast<std::uint32_t>(std::lround(p[0] * 100.0F) + 100 * std::lround(p[1] * 100.0F));
+      }
+      std::rotate(v.begin(), std::min_element(v.begin(), v.end()), v.end());
+      std::uint32_t hash = 2166136261U;
+      for (const auto i : v) hash = (hash ^ i) * 16777619U;
+      sum += hash;
+    }
+    CHECK_EQ(count, mesh.filled);
+    CHECK_EQ(digest, sum);
+  };
+  check(0.1, 14, 959097545U);
+  check(0.3, 92, 1454565287U);
+}
+
 SRF_TEST(tsdf_map_closed_mesh_covers_what_is_hidden_but_not_the_ceiling) {  // a crate on a floor seen from above and in front: the floor behind it is covered, seen space stays empty, no lid over the room
   namespace math = srf_engine::math;
   srf_point_cloud_reconstruction::TsdfOptions options;

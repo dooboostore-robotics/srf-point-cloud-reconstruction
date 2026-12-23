@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 
 #include "tsdf_backend.hpp"
 
@@ -74,8 +75,14 @@ double area_of(const std::array<float, 3>& a, const std::array<float, 3>& b, con
   return std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 2.0;
 }
 
-// 고리 하나를 넓이가 가장 작은 삼각형들로 (Barequet & Sharir 1995 — MeshLab · CGAL 의 구멍 메우기와 같은 바탕)
-void triangulate_loop(TsdfMesh& mesh, const std::vector<std::uint32_t>& loop) {
+using Triple = std::array<std::uint32_t, 3>;
+Triple sorted(Triple t) {
+  std::sort(t.begin(), t.end());
+  return t;
+}
+
+// 고리 하나를 넓이가 가장 작은 삼각형들로 (Barequet & Sharir 1995 — MeshLab · CGAL 의 구멍 메우기와 같은 바탕). there 에 있는 삼각형은 만들지 않는다
+void triangulate_loop(TsdfMesh& mesh, const std::vector<std::uint32_t>& loop, const std::set<Triple>& there) {
   const std::size_t n = loop.size();
   std::vector<double> cost(n * n, 0.0);
   std::vector<std::size_t> split(n * n, 0);
@@ -94,8 +101,7 @@ void triangulate_loop(TsdfMesh& mesh, const std::vector<std::uint32_t>& loop) {
     todo.pop_back();
     if (j < i + 2) continue;
     const std::size_t k = split[i * n + j];
-    mesh.triangles.push_back({loop[i], loop[k], loop[j]});
-    ++mesh.filled;
+    if (there.count(sorted({loop[i], loop[k], loop[j]})) == 0) mesh.triangles.push_back({loop[i], loop[k], loop[j]}), ++mesh.filled;
     todo.emplace_back(i, k), todo.emplace_back(k, j);
   }
 }
@@ -105,7 +111,7 @@ void triangulate_loop(TsdfMesh& mesh, const std::vector<std::uint32_t>& loop) {
 void fill_holes(TsdfMesh& mesh, double diameter) {
   if (diameter <= 0.0) return;
   constexpr std::size_t kMaxLoop = 1000;  // shortcut: 모서리가 이보다 많은 고리는 둔다 (넓이 최소 나누기가 n³), 더 큰 구멍을 덮게 되면 귀 자르기로
-  // 1) 경계 모서리: 한 삼각형만 쓰는 것, 그 삼각형이 도는 방향으로
+  // 1) 경계 모서리: 짝이 되는 반대 방향이 없는 것, 그 삼각형이 도는 방향으로 (한 모서리를 셋 넘게 써도 들고 나는 수가 맞아 고리가 안 끊긴다)
   std::vector<std::array<std::uint32_t, 3>> edges;  // 작은 번호 · 큰 번호 · 앞에서 뒤로 (0) / 거꾸로 (1)
   edges.reserve(mesh.triangles.size() * 3);
   for (const auto& t : mesh.triangles)
@@ -116,9 +122,15 @@ void fill_holes(TsdfMesh& mesh, double diameter) {
   std::sort(edges.begin(), edges.end());
   std::unordered_multimap<std::uint32_t, std::uint32_t> next;
   for (std::size_t i = 0, j = 0; i < edges.size(); i = j) {
-    for (j = i + 1; j < edges.size() && edges[j][0] == edges[i][0] && edges[j][1] == edges[i][1];) ++j;
-    if (j - i == 1) edges[i][2] == 0U ? next.emplace(edges[i][0], edges[i][1]) : next.emplace(edges[i][1], edges[i][0]);
+    int net = 0;
+    for (; j < edges.size() && edges[j][0] == edges[i][0] && edges[j][1] == edges[i][1]; ++j) net += edges[j][2] == 0U ? 1 : -1;
+    for (; net > 0; --net) next.emplace(edges[i][0], edges[i][1]);
+    for (; net < 0; ++net) next.emplace(edges[i][1], edges[i][0]);
   }
+  // 이미 있는 삼각형 (꼭짓점 셋이 다 경계에 있는 것만): 그 자리에 또 만들지 않는다 — 한 모서리에 셋째로 붙은 삼각형은 자기 둘레가 고리가 된다
+  std::set<Triple> there;
+  for (const auto& t : mesh.triangles)
+    if (next.count(t[0]) != 0 && next.count(t[1]) != 0 && next.count(t[2]) != 0) there.insert(sorted(t));
   // 2) 따라가 고리로: 지나온 꼭짓점에 다시 오면 그 사이가 고리 하나 (꼭짓점 하나로 맞닿은 구멍들이 갈린다)
   std::vector<std::uint32_t> path;
   std::unordered_map<std::uint32_t, std::size_t> on_path;
@@ -137,14 +149,14 @@ void fill_holes(TsdfMesh& mesh, double diameter) {
       for (std::size_t k = 0; k < 3; ++k) facing[k] += c[k], normal[k] += mesh.normals[loop[i]][k];
     }
     // 둘레 법선과 반대로 도는 고리는 떨어진 조각의 바깥 둘레다: 구멍이 아니다
-    if (2.0 * radius < diameter && facing[0] * normal[0] + facing[1] * normal[1] + facing[2] * normal[2] > 0.0) triangulate_loop(mesh, loop);
+    if (2.0 * radius < diameter && facing[0] * normal[0] + facing[1] * normal[1] + facing[2] * normal[2] > 0.0) triangulate_loop(mesh, loop, there);
   };
   while (!next.empty()) {
     path.assign(1, next.begin()->first);
     on_path = {{path[0], 0}};
     while (!path.empty()) {
       const auto step = next.find(path.back());
-      if (step == next.end()) break;  // 끊긴 경계 (한 모서리를 셋 넘게 쓰는 곳): 고리가 아니다
+      if (step == next.end()) break;  // 처음 자리로 돌아와 나갈 곳이 없다
       const auto to = step->second;
       next.erase(step);
       if (const auto seen = on_path.find(to); seen != on_path.end()) {
