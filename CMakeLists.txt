@@ -53,7 +53,6 @@ add_library(srf_point_cloud_reconstruction STATIC
   src/object_boxes.cpp
   src/floor_fit.cpp
   src/nodes/point_cloud_reconstruction_node.cpp
-  src/nodes/point_cloud_concatenate_node.cpp
 )
 add_library(srf_point_cloud_reconstruction::srf_point_cloud_reconstruction ALIAS srf_point_cloud_reconstruction)
 target_include_directories(srf_point_cloud_reconstruction PUBLIC
@@ -72,7 +71,6 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
     tests/test_object_boxes.cpp
     tests/test_floor_fit.cpp
     tests/test_node_parameters.cpp
-    tests/test_concatenate.cpp
     tests/test_reconstruction_viewpoints.cpp
     ${SRF_ENGINE_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(srf_point_cloud_reconstruction_tests PRIVATE ${SRF_ENGINE_SOURCE_DIR}/tests src)
