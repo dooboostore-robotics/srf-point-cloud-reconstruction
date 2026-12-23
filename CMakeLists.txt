@@ -45,7 +45,10 @@ option(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS "Build srf_point_cloud_reconst
 add_library(srf_point_cloud_reconstruction STATIC
   src/tsdf_map.cpp
   src/surface_mesher.cpp
+  src/splat_map.cpp
   src/free_space.cpp
+  src/esdf.cpp
+  src/esdf_opencl.cpp
   src/cloud_history.cpp
   src/surface_cache.cpp
   src/tsdf_cpu.cpp
@@ -66,7 +69,9 @@ if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
   enable_testing()
   add_executable(srf_point_cloud_reconstruction_tests
     tests/test_tsdf_map.cpp
+    tests/test_splat_map.cpp
     tests/test_cloud_history.cpp
+    tests/test_esdf.cpp
     tests/test_mesh_topic.cpp
     tests/test_object_boxes.cpp
     tests/test_floor_fit.cpp

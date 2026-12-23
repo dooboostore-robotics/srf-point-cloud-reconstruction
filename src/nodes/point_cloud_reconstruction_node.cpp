@@ -122,6 +122,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   } catch (const srf_engine::ParameterTypeError& error) {
     throw srf_engine::ParameterTypeError(std::string(error.what()) + " — none · full · 지름 (m) 을 글자로 받는다. yaml 에서는 따옴표로: fill_holes: \"0.15\"");
   }
+  declare_parameter<std::string>("fill_holes_initial", fill_holes_.value(), srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});  // 켤 때의 값 (설정 파일): 화면이 본래 값을 보인다
   enable_reintegration_ = declare_parameter<bool>("enable_reintegration", true);
   reintegration_memory_mb_ = declare_parameter<double>("reintegration_memory_mb", 500.0, positive);
   base_frame_ = declare_parameter<std::string>("base_frame", std::string("base_footprint"));

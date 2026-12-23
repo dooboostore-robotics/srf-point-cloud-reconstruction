@@ -103,6 +103,7 @@ class TsdfMap {
   void carve_free_space(bool on);
   [[nodiscard]] bool carves_free_space() const { return space_ != nullptr; }
   [[nodiscard]] std::shared_ptr<const FreeSpace> free_space() const;  // 지금까지의 사본 (꺼져 있으면 nullptr)
+  [[nodiscard]] const FreeSpace* observed_space() const { return space_.get(); }  // 사본 없이 (지도를 쥔 스레드에서만)
   void carve(const TsdfView& view, const srf_engine::msgs::Transform& map_from_camera);  // 비우기만: 지난 장들로 채울 때
   // 칸 전부의 사본 — 메시를 다른 스레드에서 만들 때 (SurfaceMesher::extract · closed_mesh 에 넣는다)
   [[nodiscard]] TsdfVoxels voxels() const;

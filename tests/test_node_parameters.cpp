@@ -39,6 +39,8 @@ SRF_TEST(reconstruction_node_tuning_changes_and_wiring_is_read_only) {
     CHECK(!response.results.empty() && response.results[0].successful == good);
   }
   CHECK_EQ(std::string("none"), node.get_parameter_as<std::string>("fill_holes"));
+  fill.value.string_value = "0.3";
+  CHECK(set(client, "pcr", fill).results[0].successful && node.get_parameter_as<std::string>("fill_holes_initial") == "none");  // 켤 때의 값은 남는다
   std::string message;  // an unquoted yaml number: the error says how to write it
   try {
     srf_point_cloud_reconstruction::PointCloudReconstructionNode wrong(context, "pcr_yaml", {{"device", std::string("cpu")}, {"fill_holes", 0.15}});

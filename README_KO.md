@@ -14,6 +14,7 @@
 |---|---|
 | point_cloud_reconstruction node: `PointCloudReconstructionNode` | [`srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp`](include/srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp) |
 | `TsdfMap`, `TsdfOptions`, `TsdfSurface` — 블록 단위 희소 TSDF, cpu 또는 OpenCL | [`srf_point_cloud_reconstruction/tsdf_map.hpp`](include/srf_point_cloud_reconstruction/tsdf_map.hpp) |
+| `Splats`, `initial_splats`, `write_splats` / `read_splats` — 가우시안 스플랫: 첫 스플랫과 3DGS `.ply`. **학습(`SplatTrainer`)은 아직 없다** | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
 | `find_object_boxes`, `ObjectBox`, `ObjectBoxOptions`, `MapMask`, `box_pose` — 바닥 위 물체 | [`srf_point_cloud_reconstruction/object_boxes.hpp`](include/srf_point_cloud_reconstruction/object_boxes.hpp) |
 | `body_shapes`, `inside`, `BodyShape` — URDF에서 얻는 로봇 충돌 모양 (구현은 srf-tf 의 `srf_tf/robot_body.hpp`) | [`srf_point_cloud_reconstruction/robot_body.hpp`](include/srf_point_cloud_reconstruction/robot_body.hpp) |
 | `read_cloud` / `make_cloud` — `PointCloud2` ↔ 점 · 색 배열 (구현은 srf-engine 의 `srf_engine/cloud_io.hpp`) | [`srf_point_cloud_reconstruction/cloud_io.hpp`](include/srf_point_cloud_reconstruction/cloud_io.hpp) |
@@ -70,6 +71,7 @@
 | `base_frame` | `base_footprint` | `map_path_topic` 의 자세가 가리키는 frame (srf-cartographer 의 `tracking_frame`) |
 | `mesher` | `surface_nets` | 메시를 만드는 방법: `surface_nets`(복셀 정육면체마다 꼭짓점 하나, 부드럽고 삼각형이 적다) 또는 `marching_cubes`(0을 지나는 모서리마다 꼭짓점, 모서리에 딱 맞는다). `surface_mesher.hpp`의 `SurfaceMesher` 하위 클래스 |
 | `fill_holes` | `none` | 메시(`mesh_topic`, 메시 리스너)의 구멍. 글자로 준다 (yaml에서는 따옴표로): `"none"` = 본 면만, `"0.15"` = **지름** 15 cm까지의 구멍을 덮는다 (Open3D의 `hole_size`는 반지름이라 다르다), `"full"` = 방 안의 가려진 곳을 다 덮는다: 카메라가 비었다고 본 공간의 겉면이라(Curless & Levoy 1996) 통로와 문은 그대로 열려 있고, 한 번도 못 본 기둥은 둘레의 바닥 · 책상 높이로 덮는다. 못 본 천장과 벽 바깥에는 면을 만들지 않아 위에서도 방 안이 보인다. 큰 방은 몇 초가 걸리고(11 × 17 m, 3 cm 칸, 바쁜 PC에서 약 5 초) 매번 전체를 새로 만든다. 보여 주는 메시에만 듣는다: surface 토픽, 물체, 바닥에는 덮은 면이 들어가지 않는다. 덮은 삼각형 수와 넓이는 `stats()`에, 어느 삼각형인지는 `TsdfMesh::filled`에 있다. 바꾸면 다음 메시부터 듣고 지도는 그대로다 |
+| `fill_holes_initial` | | 읽기 전용: 노드가 켜질 때의 `fill_holes` (화면이 "설정 파일 값" 으로 보인다) |
 | `smooth` | 10 | 표면을 Taubin으로 다듬는 횟수 (0 = 복셀 그대로). 바닥 높이·기울기, 물체 상자 높이, surface 토픽, 메시가 모두 다듬은 표면에서 나온다 |
 | `smooth_lambda` | 0.5 | 한 번에 점을 이웃 평균 쪽으로 당기는 비율 (0 ~ 1) |
 | `smooth_mu` | -0.53 | 당긴 뒤 되미는 비율 (-1 ~ 0). 면이 줄지 않게 \|μ\|를 λ보다 조금 크게 |
@@ -106,6 +108,7 @@ srf_engine::App app([](srf_engine::Context& context) {
 모두 순수 계산입니다(node, 스레드 없음):
 
 - **`TsdfMap`** (`tsdf_map.hpp`): 블록 단위 희소 TSDF(표면 둘레에만 8×8×8 칸 블록, 블록 목록은 해시, 칸 값은 장치에). KinectFusion / voxblox / nvblox처럼 투영 방식으로, depth 잡음을 고려해 갱신합니다. 옮겨진 물체는 카메라가 그 자리를 꿰뚫어 보면 사라지고, 가려진 칸과 측정이 없는 방향(구멍, 그리퍼, 시야 밖)은 그대로 두며, 멀리 비스듬히 본 표면도 남습니다. `integrate(points, colors, map_from_camera, stamp)`는 카메라 광학 프레임의 점을 받고, `surface(min_weight)`는 표면 칸을, `backend_name()`은 실제로 쓰게 된 장치를 돌려줍니다. GPU가 실패하면 cpu로 바꿔 처음부터 쌓습니다. `mesh(mesher)`는 `SurfaceMesher`(기본값 surface nets)로 표면 메시를 만듭니다.
+- **`Splats`** (`splat_map.hpp`): 가우시안 스플랫(3D Gaussian Splatting). 지금은 학습 앞까지만 됩니다. `initial_splats(surface)`는 색 있는 점(`TsdfMap::surface()`)마다 공 모양 하나, `initial_splats(mesh)`는 메시 꼭짓점(`TsdfMap::mesh()`)마다 납작한 것 하나를 만듭니다(구멍을 덮은 면만 쓰는 꼭짓점은 뺍니다). 크기는 가까운 점 셋까지의 거리, 불투명도는 0.1입니다. `write_splats` / `read_splats`는 표준 3DGS `.ply`이고 값이 그대로 돌아옵니다. **아직 없는 것**: 학습(`SplatTrainer::train(initial, photos)`는 늘 `std::logic_error`를 던집니다. 입력인 사진 + 내부값 + 카메라 자세만 정해 두었습니다), 그리기, 스플랫용 node · 파라미터 · 화면. 첫 스플랫은 학습의 시작값이지 사진 같은 지도가 아닙니다.
 - **`find_object_boxes`** (`object_boxes.hpp`): 바닥 위에 선 덩어리들의 상자. 바닥 높이는 z = 0으로 두지 않고 다시 만든 바닥에서 그 자리마다(`floor_cell` 칸마다) 잽니다. `max_size`보다 큰 덩어리(벽)와 점이 `min_points`보다 적은 덩어리(잡음)는 빼고, `MapMask`로 2D 지도에 이미 있는 것은 건너뜁니다. `box_pose`는 상자를 위의 마커 pose + scale로 바꿉니다.
 - **`body_shapes` / `inside`** (`robot_body.hpp`): URDF의 링크별 충돌 모양과, 여유(padding)를 둔 점-모양 안 판정.
 - **`read_cloud` / `make_cloud`** (`cloud_io.hpp`): `PointCloud2` ↔ 점 · 색 배열(rgb는 없어도 됨, 없으면 회색).
