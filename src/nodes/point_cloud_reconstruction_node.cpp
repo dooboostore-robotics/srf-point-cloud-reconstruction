@@ -36,7 +36,7 @@ std::uint64_t looks(const srf_engine::msgs::nvblox_msgs::MeshBlock& block) {
 constexpr std::size_t kPendingClouds = 25;  // TSDF 에 쌓을 차례를 기다리는 장 (초당 5 장이면 5 초 치, 장마다 1 MB 아래), 넘치면 오래된 것을 버린다
 
 // surface 토픽에서 불러온 지도의 점 (from 번째부터) 을 표시한다: rgb 의 맨 위 바이트 (안 쓰는 자리) = 1. 쓰는 쪽 (Viz) 이 불러온 것 · 지금 쌓은 것을 따로 켜고 끈다
-// 카메라 여럿을 합친 구름 (vp_*, concatenate_data): 센서마다 (구름 ← 센서, 방향 격자) 로 나눠 따로 쌓는다 — TSDF 는 한 장을 카메라 광학 프레임 (z 앞) 의 방향 격자로 투영하고
+// 카메라 여럿을 합친 구름 (vp_*, point_cloud_merge): 센서마다 (구름 ← 센서, 방향 격자) 로 나눠 따로 쌓는다 — TSDF 는 한 장을 카메라 광학 프레임 (z 앞) 의 방향 격자로 투영하고
 //   광선을 그 원점에서 긋는다. 센서 자리를 원점, 그 센서 점들의 평균 방향을 z 로 한 가상 카메라 프레임으로 옮겨 넣는다 (화각 180° 아래면 점이 다 z > 0)
 using Views = std::vector<std::pair<srf_engine::msgs::Transform, TsdfView>>;
 Views split_views(const TsdfMap& map, const std::vector<std::array<float, 3>>& points, const std::vector<std::array<std::uint8_t, 3>>& colors,
