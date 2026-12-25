@@ -410,14 +410,14 @@ void GaussianSplattingNode::publish_status() {
     filled = filled_;
   }
   msgs::DiagnosticStatus status;
-  status.name = name() + ": 스플랫", status.hardware_id = context().name();
+  status.name = name() + ": splats", status.hardware_id = context().name();
   const bool all_bad = now_stats.photos == 0 && now_stats.bad > 0;
   status.level = !now_stats.error.empty() ? 2 : enable_training_.value() && (all_bad || now_stats.unlearned > 0) ? 1 : 0;
-  const auto photos = [](std::size_t n) { return "사진 " + std::to_string(n) + " 장"; };
-  status.message = !now_stats.error.empty() ? "멈췄다 — " + now_stats.error : !enable_training_.value() ? "꺼짐" : all_bad ? "맞는 사진이 없다 — " + now_stats.complaint : now_stats.photos == 0 ? "사진을 기다린다"
-                   : now_stats.unlearned > 0 ? "다 만들었다 — 그 뒤의 " + photos(now_stats.unlearned) + "은 안 배웠다 (steps)"
-                   : now_stats.steps >= steps_.value() ? "다 만들었다" : now_stats.steps >= now_stats.steps_total ? "다 만들었다 (" + photos(now_stats.photos) + " 몫)"
-                                      : "만드는 중 " + std::to_string(100 * now_stats.steps / now_stats.steps_total) + " % · 약 " + (now_stats.remaining < 90.0 ? std::to_string(std::lround(now_stats.remaining)) + " 초" : std::to_string(std::lround(now_stats.remaining / 60.0)) + " 분");
+  const auto photos = [](std::size_t n) { return std::to_string(n) + (n == 1 ? " photo" : " photos"); };
+  status.message = !now_stats.error.empty() ? "stopped: " + now_stats.error : !enable_training_.value() ? "off" : all_bad ? "no photo fits: " + now_stats.complaint : now_stats.photos == 0 ? "waiting for photos"
+                   : now_stats.unlearned > 0 ? "done, " + photos(now_stats.unlearned) + " after that not learned (steps)"
+                   : now_stats.steps >= steps_.value() ? "done" : now_stats.steps >= now_stats.steps_total ? "done (for " + photos(now_stats.photos) + ")"
+                                      : "building: " + std::to_string(100 * now_stats.steps / now_stats.steps_total) + " % · ~" + (now_stats.remaining < 90.0 ? std::to_string(std::lround(now_stats.remaining)) + " s" : std::to_string(std::lround(now_stats.remaining / 60.0)) + " min");
   status.values = {{"device", now_stats.device}, {"photos", std::to_string(now_stats.photos)}, {"photos_blurred", std::to_string(now_stats.blurred)}, {"photos_no_pose", std::to_string(now_stats.no_pose)}, {"photos_bad", std::to_string(now_stats.bad)}, {"photos_thinned", std::to_string(now_stats.thinned)}, {"photos_unlearned", std::to_string(now_stats.unlearned)}, {"splats", std::to_string(now_stats.splats)},
                    {"steps", std::to_string(now_stats.steps)}, {"steps_total", std::to_string(now_stats.steps_total)}, {"remaining_s", std::to_string(std::lround(now_stats.remaining))}, {"saved_filled", filled}, {"loss", srf_engine::strings::fixed(now_stats.loss, 4)}, {"step_ms", srf_engine::strings::fixed(now_stats.step_ms, 1)}};
   msgs::DiagnosticArray array;

@@ -284,11 +284,11 @@ void PointCloudReconstructionNode::publish_status() {
   if (!publishes(srf_engine::DIAGNOSTICS_TOPIC_NAME)) return;
   srf_engine::msgs::DiagnosticStatus status;
   const auto number = [](double v) { return srf_engine::strings::fixed(v, 1); };
-  status.name = name() + ": 구름";
+  status.name = name() + ": cloud";
   status.hardware_id = context().name();
   const Stats now_stats = stats();
   status.level = now_stats.points_skipped > reported_skips_ ? 1 : 0;
-  status.message = status.level == 0 ? "ok" : "밀려서 points 로 못 낸 구름이 있다";
+  status.message = status.level == 0 ? "ok" : "too slow: some clouds were not published on points";
   reported_skips_ = now_stats.points_skipped;
   status.values = {{"points_skipped", std::to_string(now_stats.points_skipped)}, {"tsdf_clouds", std::to_string(now_stats.clouds)}, {"tsdf_skipped", std::to_string(now_stats.tsdf_skipped)},
                    {"device", now_stats.device}, {"blocks", std::to_string(now_stats.blocks)}, {"surface", std::to_string(now_stats.surface)}, {"integrate_ms", number(now_stats.integrate_ms)}, {"surface_ms", number(now_stats.surface_ms)},
@@ -299,7 +299,7 @@ void PointCloudReconstructionNode::publish_status() {
   array.header.stamp = now();
   array.status.push_back(std::move(status));
   const bool fine = now_stats.trouble.empty();
-  array.status.push_back({static_cast<std::int8_t>(fine ? 0 : 1), name() + ": 3D 지도", fine ? "ok" : now_stats.trouble, context().name(), {{"device", now_stats.device}}});  // 화면의 3D 지도에 보인다 (srf-map)
+  array.status.push_back({static_cast<std::int8_t>(fine ? 0 : 1), name() + ": 3D map", fine ? "ok" : now_stats.trouble, context().name(), {{"device", now_stats.device}}});  // 화면의 3D 지도에 보인다 (srf-map)
   publish(srf_engine::DIAGNOSTICS_TOPIC_NAME, std::move(array));
 }
 
@@ -659,7 +659,7 @@ void PointCloudReconstructionNode::integrate_loop() {
       else if (!rebuild) start_rebuild();
       if (rebuild) rebuild->lost = true;
     }
-    std::string trouble = !gone.empty() ? "GPU 가 실패해 그때까지의 지도를 잃었다 — " + gone : rebuild && rebuild->lost ? "GPU 가 실패해 지도를 다시 쌓는 중 — " + map->fault() : map && !map->fault().empty() ? "cpu 로 바뀌었다 — " + map->fault() : "";
+    std::string trouble = !gone.empty() ? "the GPU failed, the map until then is lost: " + gone : rebuild && rebuild->lost ? "the GPU failed, building the map again: " + map->fault() : map && !map->fault().empty() ? "now on the cpu: " + map->fault() : "";
     std::string before;
     {
       std::lock_guard<std::mutex> lock(mutex_);

@@ -161,7 +161,7 @@ SRF_TEST(reconstruction_keeps_the_3d_map_when_the_gpu_fails) {
     auto diagnostics = io.subscribe<msgs::DiagnosticArray>(DIAGNOSTICS_TOPIC_NAME, [&](const msgs::DiagnosticArray& m) {
       std::lock_guard<std::mutex> lock(mutex);
       for (const auto& status : m.status)
-        if (status.name == "pcr: 3D 지도") level = status.level, message = status.message;
+        if (status.name == "pcr: 3D map") level = status.level, message = status.message;
     });
     const auto points = wall(0.3);
     int sent = 0;
@@ -181,12 +181,12 @@ SRF_TEST(reconstruction_keeps_the_3d_map_when_the_gpu_fails) {
     CHECK(settles([&] { return !node.stats().reintegrating; }));
     if (with_history) {
       CHECK(settles([&] { return node.stats().device.starts_with("cpu"); }));
-      CHECK(settles([&] { std::lock_guard<std::mutex> lock(mutex); return level == 1 && message.find("cpu 로 바뀌었다 — ") == 0; }));
+      CHECK(settles([&] { std::lock_guard<std::mutex> lock(mutex); return level == 1 && message.find("now on the cpu: ") == 0; }));
       std::lock_guard<std::mutex> lock(mutex);
       CHECK(low < -0.25 && lowest_after < -0.25);  // 처음 본 왼쪽 끝이 그대로 있고, 도중에도 모자란 지도를 낸 적이 없다
       CHECK_EQ(std::uint64_t{kind == kDead ? 1U : 0U}, node.stats().reintegrations);
     } else {
-      CHECK(settles([&] { std::lock_guard<std::mutex> lock(mutex); return level == 1 && message.find("잃었다") != std::string::npos; }));
+      CHECK(settles([&] { std::lock_guard<std::mutex> lock(mutex); return level == 1 && message.find("is lost") != std::string::npos; }));
       std::lock_guard<std::mutex> lock(mutex);
       CHECK(low > 1.0);
       CHECK(message.find("ALLOCATION_FAILURE") != std::string::npos);

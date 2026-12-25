@@ -69,7 +69,7 @@ struct World {
     node.subscribe<msgs::DiagnosticArray>(srf_engine::DIAGNOSTICS_TOPIC_NAME, [this](const msgs::DiagnosticArray& m) {
       std::lock_guard<std::mutex> lock(mutex);
       for (const auto& s : m.status)
-        if (s.name == "gaussian_splatting: 스플랫") last = s;
+        if (s.name == "gaussian_splatting: splats") last = s;
     });
   }
   void send(double x, const msgs::Image& picture) {
@@ -217,7 +217,7 @@ SRF_TEST(gaussian_splatting_node_keeps_steps_for_photos_to_come) {
   CHECK(wait_for([&] { return node.stats().steps >= 200; }));
   std::this_thread::sleep_for(std::chrono::seconds(1));
   CHECK_EQ(200, node.stats().steps);
-  CHECK(wait_for([&] { return world.status().message == "다 만들었다 (사진 1 장 몫)" && world.value("steps_total") == 200; }, 5));
+  CHECK(wait_for([&] { return world.status().message == "done (for 1 photo)" && world.value("steps_total") == 200; }, 5));
   CHECK(wait_for([&] { world.send(0.2), std::this_thread::sleep_for(std::chrono::milliseconds(100)); return node.stats().photos == 2; }));
   CHECK(wait_for([&] { return node.stats().steps == 400; }));
   CHECK(wait_for([&] { world.send(0.4), std::this_thread::sleep_for(std::chrono::milliseconds(100)); return world.value("photos_unlearned") > 0; }));  // none left: say so
