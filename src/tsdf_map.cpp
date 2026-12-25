@@ -302,6 +302,19 @@ void TsdfMap::integrate(const TsdfView& view, const srf_engine::msgs::Transform&
   }
 }
 
+void TsdfMap::clear_outside_radius(const srf_engine::msgs::Vector3& center, double radius) {
+  const double block = options_.voxel_size * tsdf::kBlock;
+  ++revision_;
+  std::erase_if(blocks_, [&](const auto& entry) {
+    const auto& b = slot_blocks_[static_cast<std::size_t>(entry.second)];
+    if (std::hypot((b[0] + 0.5) * block - center.x, (b[1] + 0.5) * block - center.y, (b[2] + 0.5) * block - center.z) <= radius) return false;
+    changed_[entry.first] = revision_;
+    free_slots_.push_back(entry.second);
+    return true;
+  });
+  if (space_) space_->clear_outside_radius(center, radius);
+}
+
 std::vector<TsdfMap::Block> TsdfMap::changed_since(std::uint64_t revision) const {
   std::vector<Block> out;
   for (const auto& [key, at] : changed_)

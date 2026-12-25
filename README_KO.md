@@ -54,7 +54,7 @@ int main() {
 | 구성 요소 | 헤더 |
 |---|---|
 | point_cloud_reconstruction 노드: `PointCloudReconstructionNode` | [`srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp`](include/srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp) |
-| `EsdfNode` (`esdf`) — 팔 둘레의 3D 지도를 계획기에 준다: `<노드>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, 한 프로세스 안에서만). 자기 몸을 뺀 `points` 로 `odom` 에 제 TSDF 를 쌓고, 못 본 칸은 메우지 않고 못 봤다고 준다 | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
+| `EsdfNode` (`esdf`) — 팔 둘레의 3D 지도를 계획기에 준다: `<노드>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, 한 프로세스 안에서만). 자기 몸을 뺀 `points`, 또는 카메라가 바로 내는 구름 (`self_filter_padding`) 으로 `odom` 에 제 TSDF 를 쌓고, 못 본 칸은 메우지 않고 못 봤다고 준다 | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
 | `TsdfMap`, `TsdfOptions`, `TsdfSurface` — 블록 단위 희소 TSDF, cpu 또는 OpenCL | [`srf_point_cloud_reconstruction/tsdf_map.hpp`](include/srf_point_cloud_reconstruction/tsdf_map.hpp) |
 | `SplatTrainer`, `Splats`, `write_splats` / `read_splats`, `align_depth` — 가우시안 스플랫: 사진으로 학습(cpu 또는 OpenCL), 그리기, 3DGS `.ply` | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
 | gaussian_splatting 노드: `GaussianSplattingNode` | [`srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp`](include/srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp) |
@@ -170,12 +170,16 @@ int main() {
 
 | | 이름 | 타입 | |
 |---|---|---|---|
-| 입력 | `points` | `sensor_msgs/PointCloud2` | 로봇 몸을 뺀 구름 |
+| 입력 | `points` | `sensor_msgs/PointCloud2` | 로봇 몸을 뺀 구름. `self_filter_padding`을 주면 카메라가 바로 내는 구름도 된다 |
+| 입력 | `robot_description` | URDF (latched) | 뺄 몸. `self_filter_padding`을 줄 때만 쓴다 |
 | 입력 | TF `odom` → 구름 프레임 | | 1 초 안에 1 m 넘게 뛰면 지도를 비운다 |
 | 서비스 | `<node>/get_esdf_and_gradient` | `nvblox_msgs/srv/EsdfAndGradients` | `use_aabb`는 켜고 `frame_id`는 `global_frame`이어야 한다. 축마다 400 칸까지. 답은 m, x · y · z 차례(z가 가장 빨리 바뀜). 아니면 `success` false. 한 프로세스 안에서만 |
 
 | 파라미터 | 기본값 | |
 |---|---|---|
+| `enable_esdf` | `true` | 끄면 쌓지 않고, 쌓은 것도 버리고, 서비스는 `success` false. 다시 켜면 빈 지도에서 시작한다 |
+| `self_filter_padding` | 0 m | 로봇 몸(이만큼 부풀린 것) 안의 점을 버린다, `point_cloud_reconstruction`처럼. `robot_description`이 올 때까지는 구름을 안 쓴다. 0 = 끔, 몸을 뺀 구름을 줘야 한다 |
+| `map_clearing_radius_m` | 5.0 m | 1 초마다 카메라에서 이보다 먼 칸을 잊는다 (nvblox의 이름과 기본값). 0 이하 = 안 잊는다 |
 | `integrate_period` | 0.2 s | 구름을 쌓는 간격 |
 | `min_weight` | 2.0 | 물체로 믿을 가중치 하한 |
 | `esdf_and_gradients_unobserved_value` | -1000 | 못 본 칸에 적는 값 |

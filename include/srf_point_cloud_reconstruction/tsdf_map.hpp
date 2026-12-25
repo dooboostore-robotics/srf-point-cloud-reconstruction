@@ -99,6 +99,8 @@ class TsdfMap {
   // 같은 것을 둘로: 방향 격자를 만들고 (자세 없이), 자세를 줘 쌓는다
   [[nodiscard]] TsdfView view(const std::vector<std::array<float, 3>>& points, const std::vector<std::array<std::uint8_t, 3>>& colors) const;
   void integrate(const TsdfView& view, const srf_engine::msgs::Transform& map_from_camera, double stamp, bool clear_only = false);
+  // center 에서 radius (m) 보다 먼 블록 (비었다고 본 것도) 을 잊는다 (nvblox 의 clearOutsideRadius)
+  void clear_outside_radius(const srf_engine::msgs::Vector3& center, double radius);
   // 비었다고 본 칸도 성기게 쌓을까 (free_space.hpp) — closed_mesh 가 쓴다. 끄면 쌓은 것을 버린다
   void carve_free_space(bool on);
   [[nodiscard]] bool carves_free_space() const { return space_ != nullptr; }

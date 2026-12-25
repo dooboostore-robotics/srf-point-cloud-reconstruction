@@ -54,7 +54,7 @@ Part of the [srf family](https://github.com/dooboostore-robotics/srf#the-srf-fam
 | Part | Header |
 |---|---|
 | point_cloud_reconstruction node: `PointCloudReconstructionNode` | [`srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp`](include/srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp) |
-| `EsdfNode` (`esdf`) — serves the 3D map around an arm to a planner: `<node>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, in-process only). Builds its own TSDF in `odom` from self-filtered `points`; unseen cells are answered as unseen, never filled | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
+| `EsdfNode` (`esdf`) — serves the 3D map around an arm to a planner: `<node>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, in-process only). Builds its own TSDF in `odom` from self-filtered `points`, or from a camera's own cloud (`self_filter_padding`); unseen cells are answered as unseen, never filled | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
 | `TsdfMap`, `TsdfOptions`, `TsdfSurface` — block-sparse TSDF, cpu or OpenCL | [`srf_point_cloud_reconstruction/tsdf_map.hpp`](include/srf_point_cloud_reconstruction/tsdf_map.hpp) |
 | `SplatTrainer`, `Splats`, `write_splats` / `read_splats`, `align_depth` — Gaussian splats: training from photos (cpu or OpenCL), drawing, the 3DGS `.ply` | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
 | gaussian_splatting node: `GaussianSplattingNode` | [`srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp`](include/srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp) |
@@ -170,12 +170,16 @@ Gives an arm planner the distance to the nearest object for every cell of a box.
 
 | | Name | Type | |
 |---|---|---|---|
-| in | `points` | `sensor_msgs/PointCloud2` | cloud without the robot's own body |
+| in | `points` | `sensor_msgs/PointCloud2` | cloud without the robot's own body, or the camera's own cloud with `self_filter_padding` |
+| in | `robot_description` | URDF (latched) | the body to remove; needed only with `self_filter_padding` |
 | in | TF `odom` → cloud frame | | a jump of more than 1 m within 1 s empties the map |
 | service | `<node>/get_esdf_and_gradient` | `nvblox_msgs/srv/EsdfAndGradients` | `use_aabb` must be on and `frame_id` must be `global_frame`; up to 400 cells per axis. The answer is in m, in x, y, z order (z changes fastest). Otherwise `success` is false. In-process only |
 
 | Parameter | Default | |
 |---|---|---|
+| `enable_esdf` | `true` | off: nothing is integrated, the map is dropped and the service answers `success` false. On again starts from an empty map |
+| `self_filter_padding` | 0 m | points inside the robot's body (grown by this) are dropped, as in `point_cloud_reconstruction`; until `robot_description` has come no cloud is used. 0 = off, the cloud must come without the body |
+| `map_clearing_radius_m` | 5.0 m | once a second, cells farther than this from the camera are forgotten (name and default of nvblox); 0 or less = never |
 | `integrate_period` | 0.2 s | interval between integrated clouds |
 | `min_weight` | 2.0 | weight from which a cell counts as an object |
 | `esdf_and_gradients_unobserved_value` | -1000 | value of cells never seen |

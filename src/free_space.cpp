@@ -176,6 +176,14 @@ bool FreeSpace::free(int x, int y, int z) const {
   return found != blocks_.end() && found->second[static_cast<std::size_t>((x & 7) + (y & 7) * kBlock + (z & 7) * kBlock * kBlock)] >= 2;
 }
 
+void FreeSpace::clear_outside_radius(const srf_engine::msgs::Vector3& center, double radius) {
+  const double size = kBlock * cell_;
+  std::erase_if(blocks_, [&](const auto& entry) {
+    const auto middle = [&](int shift) { return (static_cast<double>((entry.first >> shift) & ((1U << 21) - 1)) - (1 << 20) + 0.5) * size; };
+    return std::hypot(middle(42) - center.x, middle(21) - center.y, middle(0) - center.z) > radius;
+  });
+}
+
 void FreeSpace::extend(std::array<double, 3>& low, std::array<double, 3>& high) const {
   for (const auto& [key, block] : blocks_)
     for (std::size_t k = 0; k < 3; ++k) {

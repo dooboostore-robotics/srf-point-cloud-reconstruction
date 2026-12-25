@@ -69,6 +69,7 @@ target_include_directories(srf_point_cloud_reconstruction PUBLIC
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(srf_point_cloud_reconstruction PUBLIC srf_engine::srf_engine srf_tf::srf_tf)
 target_compile_options(srf_point_cloud_reconstruction PRIVATE -Wall -Wextra -Wpedantic)
+srf_engine_translations(srf_point_cloud_reconstruction)  # lang/ko.json
 
 if(SRF_POINT_CLOUD_RECONSTRUCTION_BUILD_TESTS)
   get_target_property(SRF_ENGINE_SOURCE_DIR srf_engine SOURCE_DIR)  # the engine's test framework (srf-engine/tests)

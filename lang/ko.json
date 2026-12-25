@@ -1,0 +1,6 @@
+{
+  "Esdf: %s → %s/get_esdf_and_gradient (%s, voxel %.3f m, distances on %s, enable_esdf %s)": "Esdf: %s → %s/get_esdf_and_gradient (%s, 칸 %.3f m, 거리 계산 %s, enable_esdf %s)",
+  "Esdf: only %zu of %zu robot shapes have a TF, clouds dropped: %zu": "Esdf: TF 가 있는 몸의 모양: %zu/%zu, 버린 장: %zu",
+  "Esdf: robot body: %s": "Esdf: 로봇 몸: %s",
+  "Esdf: waiting for robot_description, clouds dropped: %zu": "Esdf: robot_description 을 기다린다, 버린 장: %zu"
+}

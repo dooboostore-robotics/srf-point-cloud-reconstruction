@@ -24,6 +24,8 @@ class FreeSpace {
   // 두 장 넘게 비었다고 봤나 (한 장은 튀는 깊이일 수 있다)
   [[nodiscard]] bool free(int x, int y, int z) const;
   [[nodiscard]] double cell() const { return cell_; }
+  // center 에서 radius (m) 보다 먼 블록을 잊는다
+  void clear_outside_radius(const srf_engine::msgs::Vector3& center, double radius);
   // 쌓은 블록을 담는 상자 (m) 로 low · high 를 넓힌다
   void extend(std::array<double, 3>& low, std::array<double, 3>& high) const;
 

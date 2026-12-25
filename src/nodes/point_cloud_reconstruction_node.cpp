@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "fill_holes_parameter.hpp"
+#include "placed_body.hpp"
 #include "srf_engine/math.hpp"
 #include "srf_engine/qos.hpp"
 #include "srf_engine/util/strings.hpp"
@@ -352,19 +353,12 @@ void PointCloudReconstructionNode::points_loop() {
         std::lock_guard<std::mutex> lock(mutex_);
         body = body_;
       }
-      std::vector<std::pair<const BodyShape*, srf_engine::msgs::Transform>> placed;  // (모양, 클라우드 → 모양)
-      if (body)
-        for (const auto& shape : *body) try {
-            const auto camera_from_link = tf_buffer_.lookup_transform(cloud.header.frame_id, shape.link, cloud.header.stamp).transform;
-            placed.emplace_back(&shape, srf_engine::math::inverse(srf_engine::math::compose(camera_from_link, shape.link_from_shape)));
-          } catch (const std::exception&) {  // 그 링크 TF 가 없다 — 그 모양은 못 뺀다
-          }
+      static const std::vector<BodyShape> kNone;
+      const PlacedBody placed(body ? *body : kNone, tf_buffer_, cloud.header, padding);
       if (!placed.empty()) {
         std::size_t kept = 0;
         for (std::size_t i = 0; i < points.size(); ++i) {
-          const srf_engine::msgs::Vector3 p{points[i][0], points[i][1], points[i][2]};
-          const bool mine = std::any_of(placed.begin(), placed.end(), [&](const auto& s) { return inside(*s.first, srf_engine::math::apply(s.second, p), padding); });
-          if (mine) continue;
+          if (placed.covers(points[i])) continue;
           points[kept] = points[i], colors[kept] = colors[i];
           if (viewed) viewpoints[kept] = viewpoints[i];
           ++kept;
