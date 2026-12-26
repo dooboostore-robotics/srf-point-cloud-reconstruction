@@ -35,7 +35,7 @@
 //   min_weight 0.2 (이보다 가벼운 칸은 표면 · 메시로 안 낸다), min_view_angle_deg 10 (광선을 따라 늘어선 측정 — 물체 끝의 늘어진 점 — 을 버리는 각, 0 = 안 버린다),
 //   weight_by_range true (측정 가중치 1 / 거리² × cos: 가까이 · 똑바로 본 것이 이긴다. 끄면 min_weight 2 쯤으로),
 //   max_range_m 3.0 (카메라에서 이보다 먼 점은 표면으로 쌓지 않는다), clear_range_m 0 (이 거리까지의 먼 점은 그 앞 칸을 비우는 데만 쓴다 —
-//   옮겨진 물체의 자국이 뒤의 먼 벽을 볼 때 지워진다. max_range_m 이하 = 끔), integrate_period 0.2 (s, 클라우드를 쌓는 간격),
+//   옮겨진 물체의 자국이 뒤의 먼 벽을 볼 때 지워진다. max_range_m 이하 = 끔), integrate_period 0.2 (s, 클라우드를 쌓는 간격), mesh_period 1.0 (s, 메시를 새로 만드는 간격),
 //   mesher "surface_nets" (메시 리스너에 줄 표면 메시를 만드는 방법: surface_nets · marching_cubes — surface_mesher.hpp),
 //   mesh_topic "point_cloud_reconstruction/mesh" (색 있는 면, nvblox_msgs/Mesh: 바뀐 블록만, 받는 쪽이 있을 때만 만든다. 나중에 붙은 쪽은 구독한 뒤 서비스 <노드>/get_mesh 로 전체를 받고 그 seq 보다 새 것만 넣는다),
 //   enable_mesh · enable_objects · enable_floor true (토픽 스위치. objects 와 floor 를 다 끄면 물체를 찾지도 않는다),
@@ -112,7 +112,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   PointCloudReconstructionNode& operator=(const PointCloudReconstructionNode&) = delete;
 
   [[nodiscard]] Stats stats() const;
-  // 표면 메시 (TsdfMap::mesh — 꼭짓점마다 카메라 색) 를 만들 때마다 받는다 (메시 스레드에서, 많아야 1 초에 한 번). 받는 쪽이 있을 때만 만든다.
+  // 표면 메시 (TsdfMap::mesh — 꼭짓점마다 카메라 색) 를 만들 때마다 받는다 (메시 스레드에서, 많아야 mesh_period 에 한 번, 기본 1 초). 받는 쪽이 있을 때만 만든다.
   //   같은 프로세스의 화면용 — 다른 프로세스는 mesh_topic 으로. nullptr 로 끊는다 — 끊은 뒤엔 부르지 않는다 (부르는 중이면 끝날 때까지 기다린다)
   using MeshListener = std::function<void(std::shared_ptr<const TsdfMesh>)>;
   void set_mesh_listener(MeshListener listener);
@@ -137,7 +137,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   std::string map_frame_;
   srf_engine::Parameter<double> occluded_clear_m_;  // 다시 본 화각: 이번 표면보다 이만큼 안쪽 뒤의 옛 칸을 지운다 (0 = 안 한다)
   srf_engine::Parameter<double> clear_miss_range_m_, clear_miss_min_deg_, clear_miss_max_deg_, clear_miss_ring_deg_;
-  srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, clear_range_m_, max_range_m_, integrate_period_;
+  srf_engine::Parameter<double> voxel_size_, truncation_, max_weight_, decay_half_life_, depth_noise_, clear_range_m_, max_range_m_, integrate_period_, mesh_period_;
   srf_engine::Parameter<double> min_weight_, min_view_angle_deg_;  // 표면으로 낼 가중치 하한 · 끝에서 늘어진 점을 버리는 각
   srf_engine::Parameter<bool> weight_by_range_;                    // 측정 가중치 1 / 거리² × cos
   srf_engine::Parameter<std::string> odom_frame_;

@@ -127,6 +127,7 @@ Each object marker: `name` `object_<n>` (unique within one message), `kind` `"ob
 | `clear_miss_min_deg` · `clear_miss_max_deg` · `clear_miss_ring_deg` | -15 · 15 · 2 | vertical range and ring spacing of that lidar |
 | `floor_fit` | `false` | per frame, fit the floor plane and correct the pose so it is level at map z = 0 (tilt ≤ 6°, shift ≤ 12 cm). Without a visible floor the last correction is reused for up to 1 s |
 | `integrate_period` | 0.2 s | interval between integrated clouds |
+| `mesh_period` | 1.0 s | shortest interval between two meshes (skipped while the last one is still being made) |
 | `enable_reintegration` | `true` | keep the integrated clouds and rebuild the whole map with the corrected poses when SLAM closes a loop (`map_path_topic`); see "Loop closures" |
 | `reintegration_memory_mb` | 500 MB | limit for the kept clouds. Above it, the frames that moved least are dropped first (spacing 2 cm · 1°, then doubled), so everything walked past stays |
 | `base_frame` | `base_footprint` | the frame whose poses `map_path_topic` carries (the `tracking_frame` of srf-cartographer) |

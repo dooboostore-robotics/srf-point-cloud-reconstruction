@@ -127,6 +127,7 @@ flowchart LR
 | `clear_miss_min_deg` · `clear_miss_max_deg` · `clear_miss_ring_deg` | -15 · 15 · 2 | 그때 보는 라이다의 위아래 범위와 줄 간격 |
 | `floor_fit` | `false` | 장마다 바닥 평면을 찾아 지도 z = 0 · 수평이 되게 자세를 보정 (기울기 ≤ 6°, 높이 ≤ 12 cm). 바닥이 안 보이면 1 s 안의 마지막 보정을 쓴다 |
 | `integrate_period` | 0.2 s | 클라우드를 쌓는 간격 |
+| `mesh_period` | 1.0 s | 메시를 새로 만드는 가장 짧은 간격 (앞의 것을 아직 만들고 있으면 거른다) |
 | `enable_reintegration` | `true` | 쌓은 구름을 갖고 있다가 SLAM 이 loop 를 닫으면(`map_path_topic`) 고친 자세로 지도를 통째로 다시 쌓는다. 아래 "loop 뒤 다시 쌓기" |
 | `reintegration_memory_mb` | 500 MB | 갖고 있는 구름의 상한. 넘으면 덜 움직인 장부터 뺀다(간격 2 cm · 1°, 그다음 두 배씩). 지나온 곳은 모두 남는다 |
 | `base_frame` | `base_footprint` | `map_path_topic` 의 자세가 가리키는 프레임 (srf-cartographer 의 `tracking_frame`) |

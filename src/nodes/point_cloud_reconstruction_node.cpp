@@ -107,6 +107,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   clear_miss_max_deg_ = declare_parameter<double>("clear_miss_max_deg", 15.0);
   clear_miss_ring_deg_ = declare_parameter<double>("clear_miss_ring_deg", 2.0, [](const double& v) { return v > 0.0; });
   integrate_period_ = declare_parameter<double>("integrate_period", 0.2, positive);
+  mesh_period_ = declare_parameter<double>("mesh_period", 1.0, positive);
   mesher_ = declare_parameter<std::string>("mesher", "surface_nets", [](const std::string& v) { return make_surface_mesher(v) != nullptr; });
   fill_holes_ = declare_fill_holes([this](auto check) { return declare_parameter<std::string>("fill_holes", "none", check); });
   declare_parameter<std::string>("fill_holes_initial", fill_holes_.value(), srf_engine::msgs::rcl_interfaces::ParameterDescriptor{.read_only = true});  // 켤 때의 값 (설정 파일): 화면이 본래 값을 보인다
@@ -487,9 +488,9 @@ bool PointCloudReconstructionNode::mesh_due() {
   return mesh_wanted() && (fill_holes_.value() != mesh_fill_text_ || (!mesh_published_ && mesh_subscribed()));
 }
 
-// 지금 칸을 떠서 mesh_loop 에 넘긴다 (앞의 것을 아직 만들고 있으면 이번은 거른다). 1 초에 한 번까지
+// 지금 칸을 떠서 mesh_loop 에 넘긴다 (앞의 것을 아직 만들고 있으면 이번은 거른다). mesh_period 에 한 번까지
 void PointCloudReconstructionNode::request_mesh(const TsdfMap& map, double stamp) {
-  if (stamp - mesh_at_ < 1.0) return;
+  if (stamp - mesh_at_ < mesh_period_.value()) return;
   if (!mesh_wanted()) {
     mesh_published_ = false, mesh_revision_ = 0;  // 다시 붙으면 전체부터
     std::lock_guard<std::mutex> lock(shown_mutex_);
