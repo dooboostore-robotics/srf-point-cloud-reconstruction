@@ -113,7 +113,7 @@ stateDiagram-v2
 
 ## Messages
 
-This repository defines no message. `nvblox_msgs/Mesh` and `nvblox_msgs/srv/EsdfAndGradients` (`srf_engine/msgs/nvblox_msgs.hpp`) and `srf_msgs/MapMarkers` are defined in [srf-engine](https://github.com/dooboostore-robotics/srf-engine). In `Mesh`, `seq` is an addition to the original message, and the alpha of `colors` tells where a face comes from:
+This repository defines no message. `srf_msgs/Mesh` and `srf_msgs/srv/EsdfAndGradients` (`srf_engine/msgs/srf_msgs.hpp`) and `srf_msgs/MapMarkers` are defined in [srf-engine](https://github.com/dooboostore-robotics/srf-engine). In `Mesh`, `seq` counts the messages, and the alpha of `colors` tells where a face comes from:
 
 | Alpha | Face |
 |---|---|

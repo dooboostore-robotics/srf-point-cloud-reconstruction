@@ -120,7 +120,7 @@ stateDiagram-v2
 
 ## 메시지
 
-이 저장소는 메시지를 정의하지 않는다. `nvblox_msgs/Mesh` 와 `nvblox_msgs/srv/EsdfAndGradients` (`srf_engine/msgs/nvblox_msgs.hpp`), `srf_msgs/MapMarkers` 는 [srf-engine](https://github.com/dooboostore-robotics/srf-engine) 에 있다. `Mesh` 의 `seq` 는 원래 메시지에 더한 것이고, `colors` 의 alpha 는 면이 어디서 왔는지를 알린다:
+이 저장소는 메시지를 정의하지 않는다. `srf_msgs/Mesh` 와 `srf_msgs/srv/EsdfAndGradients` (`srf_engine/msgs/srf_msgs.hpp`), `srf_msgs/MapMarkers` 는 [srf-engine](https://github.com/dooboostore-robotics/srf-engine) 에 있다. `Mesh` 의 `seq` 는 메시지를 세는 번호이고, `colors` 의 alpha 는 면이 어디서 왔는지를 알린다:
 
 | Alpha | 면 |
 |---|---|

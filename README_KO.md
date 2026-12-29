@@ -54,7 +54,7 @@ int main() {
 | 구성 요소 | 헤더 |
 |---|---|
 | point_cloud_reconstruction 노드: `PointCloudReconstructionNode` | [`srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp`](include/srf_point_cloud_reconstruction/nodes/point_cloud_reconstruction_node.hpp) |
-| `EsdfNode` (`esdf`) — 팔 둘레의 3D 지도를 계획기에 준다: `<노드>/get_esdf_and_gradient` (`nvblox_msgs/srv/EsdfAndGradients`, 한 프로세스 안에서만). 자기 몸을 뺀 `points`, 또는 카메라가 바로 내는 구름 (`self_filter_padding`) 으로 `odom` 에 제 TSDF 를 쌓고, 못 본 칸은 메우지 않고 못 봤다고 준다 | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
+| `EsdfNode` (`esdf`) — 팔 둘레의 3D 지도를 계획기에 준다: `<노드>/get_esdf_and_gradient` (`srf_msgs/srv/EsdfAndGradients`, 한 프로세스 안에서만). 자기 몸을 뺀 `points`, 또는 카메라가 바로 내는 구름 (`self_filter_padding`) 으로 `odom` 에 제 TSDF 를 쌓고, 못 본 칸은 메우지 않고 못 봤다고 준다 | [`srf_point_cloud_reconstruction/nodes/esdf_node.hpp`](include/srf_point_cloud_reconstruction/nodes/esdf_node.hpp) |
 | `TsdfMap`, `TsdfOptions`, `TsdfSurface` — 블록 단위 희소 TSDF, cpu 또는 OpenCL | [`srf_point_cloud_reconstruction/tsdf_map.hpp`](include/srf_point_cloud_reconstruction/tsdf_map.hpp) |
 | `SplatTrainer`, `Splats`, `write_splats` / `read_splats`, `align_depth` — 가우시안 스플랫: 사진으로 학습(cpu 또는 OpenCL), 그리기, 3DGS `.ply` | [`srf_point_cloud_reconstruction/splat_map.hpp`](include/srf_point_cloud_reconstruction/splat_map.hpp) |
 | gaussian_splatting 노드: `GaussianSplattingNode` | [`srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp`](include/srf_point_cloud_reconstruction/nodes/gaussian_splatting_node.hpp) |
@@ -94,7 +94,7 @@ flowchart LR
 | 출력 | `map_surface` | `sensor_msgs/PointCloud2` | `map` 좌표의 TSDF 표면, 표면 칸마다 점 하나(그 칸에 떨어진 측정점의 평균 자리와 색. rgb 0 인 점은 색이 없는 점: 모양만 쌓고, 색이 한 번도 안 온 칸은 회색 160) |
 | 출력 | `points` | `sensor_msgs/PointCloud2` | 자기 몸을 뺀 이번 장(센서 좌표, 그 장의 시각). 위치 추정([srf-cartographer](https://github.com/dooboostore-robotics/srf-cartographer))의 입력 |
 | 출력 | `point_cloud_reconstruction/floor` | `srf_msgs/MapMarkers` | 바닥을 잰 칸(20 cm)마다 마커 하나: `kind` `"floor"`, 칸 가운데와 그 바닥 높이 |
-| 출력 | `point_cloud_reconstruction/mesh` | `nvblox_msgs/Mesh` | 색 있는 면을 8 칸짜리 블록으로, 바뀐 블록만 (`clear` = 갖고 있던 것을 버린다: 아무도 구독하지 않다가 처음, 비운 뒤). 구독한 쪽이 있을 때만 만든다. 색의 alpha 1 = 본 면, 0.5 = `fill_holes` 가 채운 면. `seq` 는 메시지마다 1 씩 는다. `QOS_KEEP_ALL` 로 구독한 다음 `<노드>/get_mesh` (`std_msgs/Empty` → 지금까지의 `nvblox_msgs/Mesh` 전체, 부른 쪽만 받는다) 를 부르고, 답의 `seq` 보다 큰 메시지만 넣는다. `seq` 를 건너뛰었으면 다시 부른다 |
+| 출력 | `point_cloud_reconstruction/mesh` | `srf_msgs/Mesh` | 색 있는 면을 8 칸짜리 블록으로, 바뀐 블록만 (`clear` = 갖고 있던 것을 버린다: 아무도 구독하지 않다가 처음, 비운 뒤). 구독한 쪽이 있을 때만 만든다. 색의 alpha 1 = 본 면, 0.5 = `fill_holes` 가 채운 면. `seq` 는 메시지마다 1 씩 는다. `QOS_KEEP_ALL` 로 구독한 다음 `<노드>/get_mesh` (`std_msgs/Empty` → 지금까지의 `srf_msgs/Mesh` 전체, 부른 쪽만 받는다) 를 부르고, 답의 `seq` 보다 큰 메시지만 넣는다. `seq` 를 건너뛰었으면 다시 부른다 |
 | 출력 | `diagnostics` | `diagnostic_msgs/DiagnosticArray` | 1 초마다: 밀려서 버린 구름, 장치의 탈(아래 "메시" 다음) |
 
 물체 마커: `name` `object_<n>`(메시지 하나 안에서만 고유), `kind` `"object"`, `frame_id` `map`, `owner` 노드 이름, `properties` `points`(표면 칸 수), `persistent` false. `pose.position`은 상자 가운데(z는 높이 중간)이고 축은 길이 순서다 — **local x = 장축**(길이 / 폭 / 높이 중 가장 긴 쪽: 세워진 캔은 장축이 위아래), local y = 가운데 축, **local z = 짧은 축**. `scale`도 같은 순서의 길이(x ≥ y ≥ z, m)이므로 장축 방향은 `rotate(pose.orientation, (1, 0, 0))`, 그 길이는 `scale.x`이다. 클라우드를 쌓을 때마다 전체를 다시 낸다.
@@ -174,7 +174,7 @@ int main() {
 | 입력 | `points` | `sensor_msgs/PointCloud2` | 로봇 몸을 뺀 구름. `self_filter_padding`을 주면 카메라가 바로 내는 구름도 된다 |
 | 입력 | `robot_description` | URDF (latched) | 뺄 몸. `self_filter_padding`을 줄 때만 쓴다 |
 | 입력 | TF `odom` → 구름 프레임 | | 1 초 안에 1 m 넘게 뛰면 지도를 비운다 |
-| 서비스 | `<node>/get_esdf_and_gradient` | `nvblox_msgs/srv/EsdfAndGradients` | `use_aabb`는 켜고 `frame_id`는 `global_frame`이어야 한다. 축마다 400 칸까지. 답은 m, x · y · z 차례(z가 가장 빨리 바뀜). 아니면 `success` false. 한 프로세스 안에서만 |
+| 서비스 | `<node>/get_esdf_and_gradient` | `srf_msgs/srv/EsdfAndGradients` | `use_aabb`는 켜고 `frame_id`는 `global_frame`이어야 한다. 축마다 400 칸까지. 답은 m, x · y · z 차례(z가 가장 빨리 바뀜). 아니면 `success` false. 한 프로세스 안에서만 |
 
 | 파라미터 | 기본값 | |
 |---|---|---|

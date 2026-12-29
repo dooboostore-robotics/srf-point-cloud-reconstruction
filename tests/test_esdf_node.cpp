@@ -10,21 +10,21 @@
 #include "test_framework.hpp"
 
 SRF_TEST(esdf_node_answers_free_occupied_and_unobserved) {
-  namespace nvblox = srf_engine::msgs::nvblox_msgs;
+  namespace srf_msgs = srf_engine::msgs::srf_msgs;
   srf_engine::Context context;
   srf_point_cloud_reconstruction::EsdfNode node(context, "esdf", {{"device", std::string("cpu")}});
   srf_engine::Node world(context, "world");
   srf_tf::StaticTransformBroadcaster tf(world);
   tf.send_transform(srf_engine::msgs::TransformStamped{{0.0, "odom"}, "camera", {{1.0, 0.0, 0.0}, {}}});  // 카메라가 x 1 m 에서 z 쪽을 본다
-  nvblox::EsdfAndGradientsRequest request;
+  srf_msgs::EsdfAndGradientsRequest request;
   request.frame_id = "odom", request.aabb_min_m = {0.98, -0.02, 0.0}, request.aabb_size_m = {0.04, 0.06, 0.9};
-  const auto ask = [&] { return world.call_service<nvblox::EsdfAndGradientsRequest, nvblox::EsdfAndGradientsResponse>("esdf/get_esdf_and_gradient", request); };
+  const auto ask = [&] { return world.call_service<srf_msgs::EsdfAndGradientsRequest, srf_msgs::EsdfAndGradientsResponse>("esdf/get_esdf_and_gradient", request); };
   CHECK(!ask().success);  // 아직 본 것이 없다
   std::vector<std::array<float, 3>> wall;
   for (int i = -60; i <= 60; ++i)
     for (int j = -60; j <= 60; ++j) wall.push_back({static_cast<float>(i) * 0.005F, static_cast<float>(j) * 0.005F, 0.6F});
   const std::vector<std::array<std::uint8_t, 3>> colors(wall.size());
-  nvblox::EsdfAndGradientsResponse out;
+  srf_msgs::EsdfAndGradientsResponse out;
   for (int k = 0; k < 40; ++k) {
     world.publish("points", srf_point_cloud_reconstruction::make_cloud(wall, colors, "camera", 10.0 + 0.3 * k), srf_engine::QOS_SENSOR_DATA);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -45,7 +45,7 @@ SRF_TEST(esdf_node_answers_free_occupied_and_unobserved) {
 
 // 켜고 끄기 · 제 몸 빼기 · 멀어진 칸 잊기
 SRF_TEST(esdf_node_switches_filters_its_body_and_forgets_what_is_far) {
-  namespace nvblox = srf_engine::msgs::nvblox_msgs;
+  namespace srf_msgs = srf_engine::msgs::srf_msgs;
   for (const std::string device : {"cpu", "auto"}) {
     srf_engine::Context context;
     srf_point_cloud_reconstruction::EsdfNode node(context, "esdf", {{"device", device}, {"enable_esdf", false}, {"self_filter_padding", 0.02}, {"map_clearing_radius_m", 2.0}});
@@ -54,9 +54,9 @@ SRF_TEST(esdf_node_switches_filters_its_body_and_forgets_what_is_far) {
     srf_tf::TransformBroadcaster tf(world);
     still.send_transform(srf_engine::msgs::TransformStamped{{0.0, "camera"}, "hand", {{0.0, 0.0, 0.3}, {}}});
     const auto ask = [&](double x, double z) {  // (x, 0, z) 칸 하나까지의 거리. 답이 없으면 1000
-      nvblox::EsdfAndGradientsRequest request;
+      srf_msgs::EsdfAndGradientsRequest request;
       request.frame_id = "odom", request.aabb_min_m = {x, 0.0, z}, request.aabb_size_m = {0.01, 0.01, 0.01};
-      const auto out = world.call_service<nvblox::EsdfAndGradientsRequest, nvblox::EsdfAndGradientsResponse>("esdf/get_esdf_and_gradient", request);
+      const auto out = world.call_service<srf_msgs::EsdfAndGradientsRequest, srf_msgs::EsdfAndGradientsResponse>("esdf/get_esdf_and_gradient", request);
       return out.success ? out.esdf_and_gradients.data.at(0) : 1000.0F;
     };
     std::vector<std::array<float, 3>> points;  // 벽 (0.6 m) 과 그 앞의 손 (0.3 m)

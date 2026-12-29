@@ -56,8 +56,8 @@ EsdfNode::EsdfNode(srf_engine::Context& context, std::string name, std::map<std:
     }
     cv_.notify_one();
   }, srf_engine::QOS_SENSOR_DATA);
-  namespace nvblox = srf_engine::msgs::nvblox_msgs;
-  create_service<nvblox::EsdfAndGradientsRequest, nvblox::EsdfAndGradientsResponse>(Node::name() + "/get_esdf_and_gradient", [this](const nvblox::EsdfAndGradientsRequest& request) { return esdf(request); });
+  namespace srf_msgs = srf_engine::msgs::srf_msgs;
+  create_service<srf_msgs::EsdfAndGradientsRequest, srf_msgs::EsdfAndGradientsResponse>(Node::name() + "/get_esdf_and_gradient", [this](const srf_msgs::EsdfAndGradientsRequest& request) { return esdf(request); });
   worker_ = std::thread([this] { loop(); });
   logger().info("Esdf: %s → %s/get_esdf_and_gradient (%s, voxel %.3f m, distances on %s, enable_esdf %s)", cloud_topic.c_str(), Node::name().c_str(), global_frame_.value().c_str(), options_.voxel_size, distance_.backend_name().c_str(), enable_esdf_.value() ? "true" : "false");
 }
@@ -140,8 +140,8 @@ void EsdfNode::loop() {
   }
 }
 
-srf_engine::msgs::nvblox_msgs::EsdfAndGradientsResponse EsdfNode::esdf(const srf_engine::msgs::nvblox_msgs::EsdfAndGradientsRequest& request) {
-  srf_engine::msgs::nvblox_msgs::EsdfAndGradientsResponse out;
+srf_engine::msgs::srf_msgs::EsdfAndGradientsResponse EsdfNode::esdf(const srf_engine::msgs::srf_msgs::EsdfAndGradientsRequest& request) {
+  srf_engine::msgs::srf_msgs::EsdfAndGradientsResponse out;
   if (!request.use_aabb || request.frame_id != global_frame_.value()) {
     logger().warn("Esdf: %s 의 상자 (use_aabb) 로만 묻는다 (온 것: '%s')", global_frame_.value().c_str(), request.frame_id.c_str());
     return out;

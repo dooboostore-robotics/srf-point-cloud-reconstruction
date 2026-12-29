@@ -37,7 +37,7 @@
 //   max_range_m 3.0 (카메라에서 이보다 먼 점은 표면으로 쌓지 않는다), clear_range_m 0 (이 거리까지의 먼 점은 그 앞 칸을 비우는 데만 쓴다 —
 //   옮겨진 물체의 자국이 뒤의 먼 벽을 볼 때 지워진다. max_range_m 이하 = 끔), integrate_period 0.2 (s, 클라우드를 쌓는 간격), mesh_period 1.0 (s, 메시를 새로 만드는 간격),
 //   mesher "surface_nets" (메시 리스너에 줄 표면 메시를 만드는 방법: surface_nets · marching_cubes — surface_mesher.hpp),
-//   mesh_topic "point_cloud_reconstruction/mesh" (색 있는 면, nvblox_msgs/Mesh: 바뀐 블록만, 받는 쪽이 있을 때만 만든다. 나중에 붙은 쪽은 구독한 뒤 서비스 <노드>/get_mesh 로 전체를 받고 그 seq 보다 새 것만 넣는다),
+//   mesh_topic "point_cloud_reconstruction/mesh" (색 있는 면, srf_msgs/Mesh: 바뀐 블록만, 받는 쪽이 있을 때만 만든다. 나중에 붙은 쪽은 구독한 뒤 서비스 <노드>/get_mesh 로 전체를 받고 그 seq 보다 새 것만 넣는다),
 //   enable_mesh · enable_objects · enable_floor true (토픽 스위치. objects 와 floor 를 다 끄면 물체를 찾지도 않는다),
 //   enable_reintegration true (loop 를 닫아 고친 자세 (map_path_topic "map_path", nav_msgs/Path) 가 오면 갖고 있던 장들로 처음부터 다시 쌓는다 — cloud_history.hpp),
 //   reintegration_memory_mb 500 (갖고 있는 장의 상한, 넘으면 덜 움직인 장부터 뺀다), base_frame "base_footprint" (그 자세들이 가리키는 frame),
@@ -60,7 +60,7 @@
 #include <thread>
 
 #include "srf_engine/msgs.hpp"
-#include "srf_engine/msgs/nvblox_msgs.hpp"
+#include "srf_engine/msgs/srf_msgs.hpp"
 #include "srf_engine/node.hpp"
 #include "srf_point_cloud_reconstruction/object_boxes.hpp"
 #include "srf_point_cloud_reconstruction/free_space.hpp"
@@ -158,7 +158,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   srf_engine::Publisher<srf_engine::msgs::PointCloud2> surface_publisher_;
   srf_engine::Publisher<srf_engine::msgs::PointCloud2> points_publisher_;
   srf_engine::Publisher<srf_engine::msgs::MapMarkers> floor_publisher_;
-  srf_engine::Publisher<srf_engine::msgs::nvblox_msgs::Mesh> mesh_publisher_;
+  srf_engine::Publisher<srf_engine::msgs::srf_msgs::Mesh> mesh_publisher_;
 
   mutable std::mutex mutex_;  // 아래 전부
   std::shared_ptr<const MapMask> map_mask_;
@@ -192,7 +192,7 @@ class PointCloudReconstructionNode final : public srf_engine::Node {
   bool mesh_clear_ = false;          // 화면의 면을 비우고 처음부터 (mutex_)
   struct ShownMesh {  // 토픽으로 낸 것을 다 받은 화면이 갖고 있을 면 = get_mesh 의 답. 구독한 쪽이 없으면 비운다
     struct Block {
-      srf_engine::msgs::nvblox_msgs::MeshBlock mesh;
+      srf_engine::msgs::srf_msgs::MeshBlock mesh;
       std::uint64_t look = 0;
       std::size_t filled = 0;  // 채운 삼각형
     };

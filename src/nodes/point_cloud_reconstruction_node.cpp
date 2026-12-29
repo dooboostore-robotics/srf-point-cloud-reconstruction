@@ -25,7 +25,7 @@ namespace srf_point_cloud_reconstruction {
 
 namespace {
 // 블록의 겉모습: 자리 1 mm · 색 1/32 넘게 달라졌을 때만 다시 보낸다 (가중 평균이 조금씩 움직이는 것까지 보내면 거의 모든 블록이 나간다)
-std::uint64_t looks(const srf_engine::msgs::nvblox_msgs::MeshBlock& block) {
+std::uint64_t looks(const srf_engine::msgs::srf_msgs::MeshBlock& block) {
   std::uint64_t hash = 14695981039346656037ULL;
   const auto mix = [&hash](std::int64_t v) { hash = (hash ^ static_cast<std::uint64_t>(v)) * 1099511628211ULL; };
   for (const auto& v : block.vertices) mix(std::lround(v.x * 1000.0F)), mix(std::lround(v.y * 1000.0F)), mix(std::lround(v.z * 1000.0F));
@@ -141,7 +141,7 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
   surface_publisher_ = create_publisher<srf_engine::msgs::PointCloud2>(surface_topic, srf_engine::QOS_LATCHED);  // 지도라서: 늦게 붙은 화면도 마지막 것을 받는다 (map 과 같다)
   points_publisher_ = create_publisher<srf_engine::msgs::PointCloud2>(points_topic, srf_engine::QOS_SENSOR_DATA);
   floor_publisher_ = create_publisher<srf_engine::msgs::MapMarkers>(floor_topic);
-  mesh_publisher_ = create_publisher<srf_engine::msgs::nvblox_msgs::Mesh>(mesh_topic, srf_engine::QOS_KEEP_ALL);  // 바뀐 블록만 가니 하나도 빠지면 안 된다 (구독하는 쪽도 그렇게)
+  mesh_publisher_ = create_publisher<srf_engine::msgs::srf_msgs::Mesh>(mesh_topic, srf_engine::QOS_KEEP_ALL);  // 바뀐 블록만 가니 하나도 빠지면 안 된다 (구독하는 쪽도 그렇게)
   map_subscription_ = subscribe<srf_engine::msgs::OccupancyGrid>(map_topic, [this](const srf_engine::msgs::OccupancyGrid& m) {
     auto mask = std::make_shared<const MapMask>(m, 0.05);  // 벽 둘레 5 cm 까지 (위치 추정 오차 · 벽 두께)
     std::lock_guard<std::mutex> lock(mutex_);
@@ -218,8 +218,8 @@ PointCloudReconstructionNode::PointCloudReconstructionNode(srf_engine::Context& 
     return srf_engine::msgs::TriggerResponse{true, "3D 지도를 비웠다"};
   });
   // 지금까지 낸 메시 전체. 늦게 붙었거나 빠진 것이 있는 화면이 부른다: 부른 쪽만 받는다. 아직 낸 것이 없으면 빈 메시 — 곧 토픽으로 온다
-  create_service<srf_engine::msgs::Empty, srf_engine::msgs::nvblox_msgs::Mesh>(this->name() + "/get_mesh", [this](const srf_engine::msgs::Empty&) {
-    srf_engine::msgs::nvblox_msgs::Mesh whole;
+  create_service<srf_engine::msgs::Empty, srf_engine::msgs::srf_msgs::Mesh>(this->name() + "/get_mesh", [this](const srf_engine::msgs::Empty&) {
+    srf_engine::msgs::srf_msgs::Mesh whole;
     std::lock_guard<std::mutex> lock(shown_mutex_);
     whole.header = shown_.header, whole.block_size_m = shown_.block_size_m, whole.clear = true, whole.seq = shown_.seq;
     for (const auto& [at, block] : shown_.blocks) whole.block_indices.push_back({at[0], at[1], at[2]}), whole.blocks.push_back(block.mesh);
@@ -537,7 +537,7 @@ void PointCloudReconstructionNode::request_mesh(const TsdfMap& map, double stamp
 
 // 메시 만들기 · 내기: 구멍을 다 채우면 (full) 한 번에 10 초쯤 걸려, 쌓기 · 표면과 따로 돈다
 void PointCloudReconstructionNode::mesh_loop() {
-  using srf_engine::msgs::nvblox_msgs::Mesh;
+  using srf_engine::msgs::srf_msgs::Mesh;
   while (true) {
     MeshJob job;
     bool clear = false;
@@ -575,7 +575,7 @@ void PointCloudReconstructionNode::mesh_loop() {
       shown_.blocks.clear();
     } else {
       const float block = static_cast<float>(TsdfVoxels::kBlock) * std::max(0.01F, job.voxels.voxel_size);
-      Mesh whole = srf_engine::msgs::nvblox_msgs::make_mesh(built.positions, built.normals, built.colors, built.triangles, built.filled, block, map_frame_, job.stamp);
+      Mesh whole = srf_engine::msgs::srf_msgs::make_mesh(built.positions, built.normals, built.colors, built.triangles, built.filled, block, map_frame_, job.stamp);
       const std::set<std::array<std::int32_t, 3>> redo(job.redo.begin(), job.redo.end());  // 비었으면 전체를 새로 만들었다
       std::set<std::array<std::int32_t, 3>> now;
       changes.header = whole.header, changes.block_size_m = block;
