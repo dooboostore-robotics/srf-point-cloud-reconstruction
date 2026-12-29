@@ -5,7 +5,8 @@
 #include <optional>
 #include <string>
 
-#include "srf_engine/parameter.hpp"
+#include "srf_engine/parameter/parameter_rejected_error.hpp"
+#include "srf_engine/parameter/parameter_type_error.hpp"
 #include "srf_engine/util/strings.hpp"
 
 namespace srf_point_cloud_reconstruction {
